@@ -1,0 +1,141 @@
+{
+  "schema_version": "1.0",
+  "split": "eval",
+  "linear_issue": "DRPTR-33",
+  "generated_at_utc": "2026-12-08T06:38:34Z",
+  "total_tasks": 249,
+  "total_bytes": 2157066,
+  "difficulty_totals": {
+    "easy": 169,
+    "medium": 10,
+    "hard": 70
+  },
+  "suites": {
+    "humaneval_ts": {
+      "file": "humaneval_ts.jsonl",
+      "count": 159,
+      "bytes": 478540,
+      "execution_mode": "local_node_ts",
+      "license": "MIT",
+      "upstream": {
+        "dataset": "nuprl/MultiPL-E",
+        "revision": "28441b6024e71d4a1c1c0f6bf171c935cd5a43f2",
+        "config": "humaneval-ts",
+        "split": "test",
+        "license": "MIT",
+        "url": "https://huggingface.co/datasets/nuprl/MultiPL-E"
+      },
+      "difficulty_breakdown": {
+        "easy": 159
+      },
+      "description": "All 159 MultiPL-E HumanEval TypeScript tasks; strict tsc --noEmit + Node v24 assert harness."
+    },
+    "livecodebench_ts": {
+      "file": "livecodebench_ts.jsonl",
+      "count": 30,
+      "bytes": 156963,
+      "execution_mode": "local_node_ts",
+      "license": "MIT (code) / CC-BY-4.0 (dataset card: cc)",
+      "upstream": {
+        "dataset": "livecodebench/code_generation_lite",
+        "revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+        "config": "release_v6",
+        "split": "test6.jsonl",
+        "license": "MIT (code) / CC-BY-4.0 (dataset card: cc)",
+        "url": "https://huggingface.co/datasets/livecodebench/code_generation_lite"
+      },
+      "difficulty_breakdown": {
+        "easy": 10,
+        "medium": 10,
+        "hard": 10
+      },
+      "description": "30 newest deterministic 2025 LiveCodeBench v6 stdin/stdout tasks (10 easy / 10 medium / 10 hard); strict tsc --noEmit + Node v24 stdin/stdout runner.",
+      "date_range": {
+        "min": "2025-03-01",
+        "max": "2025-04-06"
+      },
+      "total_test_cases": 229
+    },
+    "swebench_live_ts": {
+      "file": "swebench_live_ts.jsonl",
+      "count": 30,
+      "bytes": 1321391,
+      "execution_mode": "container_swe",
+      "license": "MIT",
+      "upstream": {
+        "dataset": "SWE-bench-Live/MultiLang",
+        "revision": "b0c7fbf2a4b5c67823518c9a249cbdc4d61d67f2",
+        "config": "default",
+        "split": "ts",
+        "license": "MIT",
+        "url": "https://huggingface.co/datasets/SWE-bench-Live/MultiLang"
+      },
+      "difficulty_breakdown": {
+        "hard": 30
+      },
+      "description": "30 verified 2025-2026 TypeScript GitHub issue tasks across 30 distinct repositories (1 task/repo, zero monopoly) with Docker images, test commands, and SQLite firewall fingerprints.",
+      "distinct_repos": 30,
+      "repo_breakdown": {
+        "Milkdown/milkdown": 1,
+        "Shopify/hydrogen": 1,
+        "TanStack/form": 1,
+        "TanStack/router": 1,
+        "antvis/G2": 1,
+        "assistant-ui/assistant-ui": 1,
+        "better-auth/better-auth": 1,
+        "chimurai/http-proxy-middleware": 1,
+        "cloudflare/workers-sdk": 1,
+        "denoland/std": 1,
+        "excalidraw/excalidraw": 1,
+        "ghostfolio/ghostfolio": 1,
+        "gpbl/react-day-picker": 1,
+        "gsd-build/gsd-2": 1,
+        "highcharts/highcharts": 1,
+        "honojs/hono": 1,
+        "jhlywa/chess.js": 1,
+        "kepano/defuddle": 1,
+        "lightdash/lightdash": 1,
+        "maplibre/maplibre-gl-js": 1,
+        "mikro-orm/mikro-orm": 1,
+        "openai/openai-agents-js": 1,
+        "openapi-ts/openapi-typescript": 1,
+        "orval-labs/orval": 1,
+        "react-hook-form/react-hook-form": 1,
+        "remotion-dev/remotion": 1,
+        "unocss/unocss": 1,
+        "unplugin/unplugin-vue-components": 1,
+        "vercel/ai": 1,
+        "withastro/starlight": 1
+      },
+      "date_range": {
+        "min": "2025-06-25",
+        "max": "2026-04-20"
+      }
+    },
+    "multi_swe_bench_ts": {
+      "file": "multi_swe_bench_ts.jsonl",
+      "count": 30,
+      "bytes": 200172,
+      "execution_mode": "container_swe",
+      "license": "Apache-2.0 (benchmark harness) / MIT (darkreader, vuejs/core, mui/material-ui)",
+      "upstream": {
+        "dataset": "ByteDance-Seed/Multi-SWE-bench",
+        "revision": "56ff018c04a38e27ada1e9d0a6d5839a51f88f0d",
+        "config": "ts",
+        "split": "ts/*.jsonl",
+        "license": "Apache-2.0 (benchmark harness) / MIT (darkreader, vuejs/core, mui/material-ui)",
+        "url": "https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-bench"
+      },
+      "difficulty_breakdown": {
+        "hard": 30
+      },
+      "description": "30 strictly .ts/.tsx-touching Multi-SWE-bench tasks balanced across darkreader (2), vuejs/core (14), and mui/material-ui (14, capped from 78% raw skew), with SQLite firewall fingerprints.",
+      "distinct_repos": 3,
+      "repo_breakdown": {
+        "mui/material-ui": 14,
+        "vuejs/core": 14,
+        "darkreader/darkreader": 2
+      }
+    }
+  }
+}

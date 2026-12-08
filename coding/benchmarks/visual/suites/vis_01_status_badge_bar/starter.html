@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pipeline Status Bar — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px;
+    }
+    .panel {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 20px;
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    /* BUG 1: Fixed wide flex row with no wrapping causes horizontal overflow on mobile */
+    .status-bar {
+      display: flex;
+      flex-wrap: nowrap;
+      width: 1100px;
+      gap: 0;
+    }
+    /* BUG 2: Negative margins cause pills to overlap; misaligned flex baseline */
+    .status-pill {
+      display: inline-flex;
+      align-items: flex-start;
+      border: 1px solid #e2e8f0;
+      border-radius: 999px;
+      padding: 6px 14px;
+      margin-right: -8px;
+      font-size: 14px;
+      line-height: 22px;
+      background: #f1f5f9;
+      color: #94a3b8;
+      cursor: pointer;
+    }
+    /* BUG 3: Icon pushed upward so vertical center diverges from text */
+    .pill-icon {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      margin-right: 6px;
+      margin-top: -5px;
+      background: currentColor;
+    }
+    /* BUG 4: Low contrast text on light tinted backgrounds (< 4.5:1) */
+    .pill-sourced { background: #fef9c3; color: #eab308; }
+    .pill-screening { background: #dcfce7; color: #86efac; }
+    .pill-interview { background: #e0f2fe; color: #7dd3fc; }
+    .pill-offer { background: #f3e8ff; color: #c084fc; }
+    .pill-hired { background: #ecfdf5; color: #6ee7b7; }
+    .pill-archived { background: #f1f5f9; color: #cbd5e1; }
+    .pill-review { background: #ffedd5; color: #fdba74; }
+
+    .pill-count {
+      margin-left: 8px;
+      font-weight: 600;
+    }
+    .summary {
+      margin-top: 16px;
+      font-size: 13px;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <h1>Recruiting Pipeline Status</h1>
+    <div class="status-bar" data-testid="status-bar" role="group" aria-label="Pipeline stage filters">
+      <button type="button" class="status-pill pill-sourced" data-testid="status-pill" data-stage="sourced" aria-pressed="true">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Sourced</span>
+        <span class="pill-count" data-testid="pill-count">48</span>
+      </button>
+      <button type="button" class="status-pill pill-review" data-testid="status-pill" data-stage="review" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">In Review</span>
+        <span class="pill-count" data-testid="pill-count">19</span>
+      </button>
+      <button type="button" class="status-pill pill-screening" data-testid="status-pill" data-stage="screening" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Phone Screen</span>
+        <span class="pill-count" data-testid="pill-count">14</span>
+      </button>
+      <button type="button" class="status-pill pill-interview" data-testid="status-pill" data-stage="interview" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Onsite Interview</span>
+        <span class="pill-count" data-testid="pill-count">9</span>
+      </button>
+      <button type="button" class="status-pill pill-offer" data-testid="status-pill" data-stage="offer" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Offer Extended</span>
+        <span class="pill-count" data-testid="pill-count">4</span>
+      </button>
+      <button type="button" class="status-pill pill-hired" data-testid="status-pill" data-stage="hired" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Hired</span>
+        <span class="pill-count" data-testid="pill-count">12</span>
+      </button>
+      <button type="button" class="status-pill pill-archived" data-testid="status-pill" data-stage="archived" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Archived</span>
+        <span class="pill-count" data-testid="pill-count">31</span>
+      </button>
+    </div>
+    <p class="summary">Active filter: <strong data-testid="active-filter">Sourced</strong></p>
+  </main>
+  <script type="module">
+    // BUG 5: Filter click handler missing
+  </script>
+</body>
+</html>

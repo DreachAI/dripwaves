@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compact KPI Metric Strip — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    /* BUG 1: Hardcoded min-width flex row overflows on 390px instead of wrapping 2x2 */
+    .metric-strip {
+      display: flex;
+      flex-wrap: nowrap;
+      min-width: 960px;
+      gap: 12px;
+    }
+    .metric-card {
+      flex: 1;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .metric-label {
+      font-size: 12px;
+      color: #64748b;
+      margin-bottom: 6px;
+    }
+    /* BUG 2: Missing tabular-nums alignment */
+    .metric-value {
+      font-size: 28px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    /* BUG 3: Low-contrast delta badge */
+    .metric-delta {
+      display: inline-block;
+      margin-top: 8px;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #86efac;
+    }
+    .metric-delta.neg {
+      background: #fee2e2;
+      color: #fca5a5;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>Weekly Sourcing Metrics</h1>
+    <section class="metric-strip" data-testid="metric-strip" aria-label="Key recruiting metrics">
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Qualified Replies</div>
+        <div class="metric-value" data-testid="metric-value">1,284</div>
+        <span class="metric-delta" data-testid="metric-delta">+14.2%</span>
+      </article>
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Response Rate</div>
+        <div class="metric-value" data-testid="metric-value">38.6%</div>
+        <span class="metric-delta" data-testid="metric-delta">+3.1%</span>
+      </article>
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Median Time to Screen</div>
+        <div class="metric-value" data-testid="metric-value">1.8d</div>
+        <span class="metric-delta neg" data-testid="metric-delta">-0.4d</span>
+      </article>
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Offer Acceptance</div>
+        <div class="metric-value" data-testid="metric-value">84.0%</div>
+        <span class="metric-delta" data-testid="metric-delta">+6.5%</span>
+      </article>
+    </section>
+  </main>
+  <script type="module"></script>
+</body>
+</html>

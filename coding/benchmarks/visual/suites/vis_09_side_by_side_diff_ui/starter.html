@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Diff Viewer — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 16px;
+    }
+    /* BUG 1: No overflow containment causes long code lines to blow out viewport width */
+    .diff-grid {
+      display: flex;
+      gap: 12px;
+      font-family: monospace;
+      font-size: 13px;
+    }
+    pre {
+      margin: 0;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      padding: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>base/execute.ts</h1>
+    <div>
+      <button type="button" data-testid="mode-split">Split</button>
+      <button type="button" data-testid="mode-unified">Unified</button>
+    </div>
+    <!-- BUG 2: No line numbers, no added/removed highlight, no collapsible hunk, no scroll sync, no unified mode -->
+    <div class="diff-grid">
+      <pre data-testid="diff-pane-left">export async function executeTransactionWithSerializedRetryGuardAndAuditMetadata(context, payload, options) { return oldPath(context, payload); }</pre>
+      <pre data-testid="diff-pane-right">export async function executeTransactionWithSerializedRetryGuardAndAuditMetadata(context, payload, options) { return newAtomicPath(context, payload, options); }</pre>
+    </div>
+  </main>
+  <script type="module"></script>
+</body>
+</html>

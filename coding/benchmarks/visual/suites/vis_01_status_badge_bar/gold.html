@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pipeline Status Bar — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+    }
+    .panel {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 20px;
+      max-width: 1120px;
+      width: 100%;
+      margin: 0 auto;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .header-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .subtitle {
+      font-size: 13px;
+      color: #475569;
+    }
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      max-width: 100%;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.25;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 100%;
+      transition: box-shadow 0.12s ease, border-color 0.12s ease;
+    }
+    .status-pill:focus-visible {
+      outline: 2px solid #1d4ed8;
+      outline-offset: 2px;
+    }
+    .status-pill[aria-pressed="true"] {
+      border-color: currentColor;
+      box-shadow: 0 0 0 1px currentColor;
+    }
+    .pill-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: currentColor;
+      flex: 0 0 auto;
+    }
+    .pill-label {
+      display: inline-flex;
+      align-items: center;
+    }
+    .pill-count {
+      display: inline-flex;
+      align-items: center;
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      font-size: 12px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.08);
+    }
+
+    /* High-contrast WCAG AA (>= 4.5:1) semantic palettes */
+    .pill-sourced   { background: #fef3c7; color: #78350f; }
+    .pill-review    { background: #ffedd5; color: #7c2d12; }
+    .pill-screening { background: #dcfce7; color: #14532d; }
+    .pill-interview { background: #dbeafe; color: #1e3a8a; }
+    .pill-offer     { background: #f3e8ff; color: #581c87; }
+    .pill-hired     { background: #d1fae5; color: #064e3b; }
+    .pill-archived  { background: #e2e8f0; color: #1e293b; }
+
+    .summary {
+      margin: 16px 0 0;
+      font-size: 13px;
+      color: #334155;
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <div class="header-row">
+      <h1>Recruiting Pipeline Status</h1>
+      <span class="subtitle">137 active candidates across 7 stages</span>
+    </div>
+    <div class="status-bar" data-testid="status-bar" role="group" aria-label="Pipeline stage filters">
+      <button type="button" class="status-pill pill-sourced" data-testid="status-pill" data-stage="sourced" aria-pressed="true">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Sourced</span>
+        <span class="pill-count" data-testid="pill-count">48</span>
+      </button>
+      <button type="button" class="status-pill pill-review" data-testid="status-pill" data-stage="review" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">In Review</span>
+        <span class="pill-count" data-testid="pill-count">19</span>
+      </button>
+      <button type="button" class="status-pill pill-screening" data-testid="status-pill" data-stage="screening" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Phone Screen</span>
+        <span class="pill-count" data-testid="pill-count">14</span>
+      </button>
+      <button type="button" class="status-pill pill-interview" data-testid="status-pill" data-stage="interview" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Onsite Interview</span>
+        <span class="pill-count" data-testid="pill-count">9</span>
+      </button>
+      <button type="button" class="status-pill pill-offer" data-testid="status-pill" data-stage="offer" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Offer Extended</span>
+        <span class="pill-count" data-testid="pill-count">4</span>
+      </button>
+      <button type="button" class="status-pill pill-hired" data-testid="status-pill" data-stage="hired" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Hired</span>
+        <span class="pill-count" data-testid="pill-count">12</span>
+      </button>
+      <button type="button" class="status-pill pill-archived" data-testid="status-pill" data-stage="archived" aria-pressed="false">
+        <span class="pill-icon" data-testid="pill-icon" aria-hidden="true"></span>
+        <span class="pill-label" data-testid="pill-label">Archived</span>
+        <span class="pill-count" data-testid="pill-count">31</span>
+      </button>
+    </div>
+    <p class="summary">Active filter: <strong data-testid="active-filter">Sourced</strong></p>
+  </main>
+  <script type="module">
+    // @ts-check
+    const pills = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-testid="status-pill"]')]);
+    const activeLabel = document.querySelector('[data-testid="active-filter"]');
+
+    /** @param {HTMLButtonElement} selected */
+    function selectPill(selected) {
+      for (const pill of pills) {
+        pill.setAttribute('aria-pressed', pill === selected ? 'true' : 'false');
+      }
+      const label = selected.querySelector('[data-testid="pill-label"]')?.textContent?.trim() ?? '';
+      if (activeLabel) activeLabel.textContent = label;
+    }
+
+    for (const pill of pills) {
+      pill.addEventListener('click', () => selectPill(pill));
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recruiting Candidate Table — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 20px;
+    }
+    /* BUG 1: Wide table without scroll container causes page overflow and clipping */
+    .table-scroll {
+      height: 440px;
+      overflow-y: scroll;
+      overflow-x: visible;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+    }
+    table {
+      border-collapse: collapse;
+      width: 1620px;
+    }
+    /* BUG 2: Header and left name column are NOT sticky */
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e2e8f0;
+      text-align: left;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Candidates (50)</h1>
+    <p>Selection: <strong data-testid="selected-count">0 selected</strong></p>
+    <div class="table-scroll" data-testid="table-scroll">
+      <table data-testid="cand-table">
+        <thead>
+          <tr>
+            <th><input type="checkbox" data-testid="select-all" aria-label="Select all" /></th>
+            <th>Candidate</th>
+            <th>Role</th>
+            <th>Location</th>
+            <th><button type="button" data-testid="sort-score">Score</button></th>
+            <th>Stage</th>
+            <th>Comp Target</th>
+          </tr>
+        </thead>
+        <tbody data-testid="table-body"></tbody>
+      </table>
+    </div>
+  </main>
+  <script type="module">
+    const tbody = document.querySelector('[data-testid="table-body"]');
+    if (tbody) {
+      // BUG 3: Only renders 12 rows, no sort logic, no selection counter updates
+      for (let i = 1; i <= 12; i++) {
+        const tr = document.createElement('tr');
+        tr.dataset.testid = 'cand-row';
+        tr.innerHTML = `
+          <td><input type="checkbox" data-testid="row-select" /></td>
+          <td data-testid="col-name">Candidate ${i}</td>
+          <td>Senior Engineer</td>
+          <td>San Francisco, CA</td>
+          <td data-testid="col-score">${70 + (i % 25)}</td>
+          <td>Screening</td>
+          <td>$210k</td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+  </script>
+</body>
+</html>

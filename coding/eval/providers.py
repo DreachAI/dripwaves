@@ -38,6 +38,8 @@ class Turn:
     cached_tokens: int | None = None
     cost_usd: float | None = None
     finish_reason: str | None = None
+    # Anthropic thinking blocks with their signatures, echoed verbatim on the next request.
+    thinking_blocks: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -85,6 +87,8 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
             ]
         else:
             content = [{"type": "text", "text": message["content"]}]
+        if role == "assistant":  # Signed thinking must lead the assistant turn, unchanged.
+            content = [dict(block) for block in message.get("thinking_blocks") or []] + content
         if converted and converted[-1]["role"] == role:
             converted[-1]["content"].extend(content)
         else:
@@ -163,7 +167,7 @@ class Provider:
         raise InfraError("provider exhausted retries")
 
     def _consume(self, response, start: float, anthropic: bool) -> Turn:
-        turn, text, reasoning, calls = Turn(), [], [], {}
+        turn, text, reasoning, calls, thinking = Turn(), [], [], {}, {}
         first, completed = None, False
         for frame in _events(response):
             if frame == "[DONE]":
@@ -191,12 +195,20 @@ class Provider:
                         value = block.get("text", block.get("thinking", ""))
                         (text if block["type"] == "text" else reasoning).append(value)
                         emitted = bool(value)
+                        if block["type"] == "thinking":
+                            thinking[index] = {"type": "thinking", "thinking": value,
+                                               "signature": block.get("signature", "")}
+                    elif block["type"] == "redacted_thinking":
+                        thinking[index] = dict(block)
                 elif kind == "content_block_delta":
                     delta = event["delta"]
                     if delta["type"] == "input_json_delta":
                         calls[event["index"]]["function"]["arguments"] += delta["partial_json"]
                     elif delta["type"] == "thinking_delta":
                         reasoning.append(delta["thinking"])
+                        thinking[event["index"]]["thinking"] += delta["thinking"]
+                    elif delta["type"] == "signature_delta":
+                        thinking[event["index"]]["signature"] += delta["signature"]
                     elif delta["type"] == "text_delta":
                         text.append(delta["text"])
                     emitted = True
@@ -247,6 +259,7 @@ class Provider:
         turn.content, inline_reasoning = split_thinking("".join(text))
         turn.reasoning = "".join(reasoning) + inline_reasoning
         turn.tool_calls = [calls[index] for index in sorted(calls)]
+        turn.thinking_blocks = [thinking[index] for index in sorted(thinking)]
         turn.wall_s = end - start
         if first is not None:
             turn.ttft_ms = (first - start) * 1000

@@ -227,8 +227,9 @@ def test_anthropic_signed_thinking_is_parsed_and_echoed_verbatim(monkeypatch):
 
 def test_gemini_sse_tool_calls_without_index(monkeypatch):
     monkeypatch.setenv("GEMINI_TEST_KEY", "test-gem-key")
+    extra = {"google": {"thought_signature": "sig_gem_123"}}
     frames = [
-        {"choices": [{"delta": {"tool_calls": [{"id": "call_a", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}]}, "finish_reason": None}]},
+        {"choices": [{"delta": {"tool_calls": [{"id": "call_a", "type": "function", "extra_content": extra, "function": {"name": "bash", "arguments": '{"command":"ls"}'}}]}, "finish_reason": None}]},
         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
         "[DONE]",
     ]
@@ -237,6 +238,7 @@ def test_gemini_sse_tool_calls_without_index(monkeypatch):
         turn = provider.complete([{"role": "user", "content": "hi"}], BASH_TOOL_SPEC)
     assert len(turn.tool_calls) == 1
     assert turn.tool_calls[0]["id"] == "call_a"
+    assert turn.tool_calls[0]["extra_content"] == extra
     assert turn.tool_calls[0]["function"]["name"] == "bash"
     assert json.loads(turn.tool_calls[0]["function"]["arguments"]) == {"command": "ls"}
 

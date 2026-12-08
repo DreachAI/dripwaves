@@ -247,6 +247,8 @@ class Provider:
                                                              "function": {"name": "", "arguments": ""}})
                         if call.get("id") and target["id"] != call.get("id"):
                             target["id"] += call["id"]
+                        if call.get("extra_content"):
+                            target["extra_content"] = call["extra_content"]
                         for key in ("name", "arguments"):
                             target["function"][key] += (call.get("function") or {}).get(key) or ""
                         emitted = True

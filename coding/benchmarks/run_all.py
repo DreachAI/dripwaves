@@ -613,9 +613,16 @@ def _execute_workdesk_task(
         wd_mod.apply_edits(work, task.get("base_mutations", []))
         base_snap = _snapshot_text_files(work)
 
+        wd_prompt = (
+            task["prompt"]
+            + "\n\nConstraints: Keep edits inside the owning module source files. "
+            "Do not modify protected infrastructure files (`style/`, `package.json`, `pnpm-lock.yaml`, "
+            "`tsconfig*.json`, `vitest.config.ts`, `base/schema/core.sql`) or existing `*.test.ts` files "
+            "(hidden verification tests grade your changes separately)."
+        )
         agent_out = _run_agent_on_workspace(
             work,
-            task["prompt"],
+            wd_prompt,
             provider,
             harness=harness,
             max_turns=max_turns,

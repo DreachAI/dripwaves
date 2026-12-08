@@ -234,10 +234,19 @@ class Provider:
                     if delta.get("reasoning_content") or delta.get("reasoning"):
                         reasoning.append(delta.get("reasoning_content") or delta["reasoning"])
                         emitted = True
-                    for call in delta.get("tool_calls") or []:
-                        target = calls.setdefault(call["index"], {"id": "", "type": "function",
-                                                                 "function": {"name": "", "arguments": ""}})
-                        target["id"] += call.get("id") or ""
+                    for pos, call in enumerate(delta.get("tool_calls") or []):
+                        call_idx = call.get("index")
+                        if call_idx is None:
+                            cid = call.get("id") or ""
+                            if cid:
+                                existing = next((k for k, v in calls.items() if v["id"] == cid), None)
+                                call_idx = existing if existing is not None else len(calls)
+                            else:
+                                call_idx = max(calls) if calls else pos
+                        target = calls.setdefault(call_idx, {"id": "", "type": "function",
+                                                             "function": {"name": "", "arguments": ""}})
+                        if call.get("id") and target["id"] != call.get("id"):
+                            target["id"] += call["id"]
                         for key in ("name", "arguments"):
                             target["function"][key] += (call.get("function") or {}).get(key) or ""
                         emitted = True

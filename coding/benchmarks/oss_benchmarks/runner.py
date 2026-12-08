@@ -165,15 +165,25 @@ def _assemble_humaneval_source(task: dict[str, Any], candidate_code: str) -> str
     # Accept either a full function file or a completion-body snippet.
     has_sig = bool(re.search(rf"\b(?:export\s+)?function\s+{re.escape(entry)}\s*\(", candidate_code))
     if has_sig:
-        # Strip top-level `export ` so Node runs the file in CommonJS mode alongside `require('node:assert')`.
+        # Strip top-level `export ` / `export { ... }` so Node runs in CJS mode alongside `require('node:assert')`.
         body = re.sub(
-            r"(?m)^(\s*)export\s+(?=(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\b)",
+            r"(?m)^(\s*)export\s+(?:default\s+)?(?=(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\b)",
             r"\1",
             candidate_code,
         )
+        body = re.sub(r"(?m)^\s*export\s*\{[^}]*\}\s*;?\s*$", "", body)
+        body = re.sub(r"(?m)^\s*export\s+default\s+[A-Za-z_$][\w$]*\s*;?\s*$", "", body)
     else:
         body = task["prompt"] + candidate_code
-    return body.rstrip() + "\n\n" + task["tests"].rstrip() + "\n"
+    tests = task["tests"].rstrip()
+    if re.search(r"(?m)^\s*(?:import|export)\b", body):
+        tests = re.sub(r"(?m)^\s*declare\s+var\s+require\s*:\s*any\s*;\s*$", "", tests)
+        tests = re.sub(
+            r"const\s+assert\s*=\s*require\s*\(\s*['\"](?:node:)?assert['\"]\s*\)\s*;?",
+            "import assert from 'node:assert';",
+            tests,
+        )
+    return body.rstrip() + "\n\n" + tests.lstrip() + "\n"
 
 
 def grade_humaneval_ts(

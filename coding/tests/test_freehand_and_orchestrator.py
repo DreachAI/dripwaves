@@ -225,6 +225,22 @@ def test_anthropic_signed_thinking_is_parsed_and_echoed_verbatim(monkeypatch):
     assert [block["type"] for block in assistant["content"]] == ["thinking", "tool_use"]
 
 
+def test_gemini_sse_tool_calls_without_index(monkeypatch):
+    monkeypatch.setenv("GEMINI_TEST_KEY", "test-gem-key")
+    frames = [
+        {"choices": [{"delta": {"tool_calls": [{"id": "call_a", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}]}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        "[DONE]",
+    ]
+    with sse_server(lambda payload, idx: (200, frames)) as (url, _):
+        provider = Provider("gemini", "gemini-4-neon", base_url=url, key_env="GEMINI_TEST_KEY")
+        turn = provider.complete([{"role": "user", "content": "hi"}], BASH_TOOL_SPEC)
+    assert len(turn.tool_calls) == 1
+    assert turn.tool_calls[0]["id"] == "call_a"
+    assert turn.tool_calls[0]["function"]["name"] == "bash"
+    assert json.loads(turn.tool_calls[0]["function"]["arguments"]) == {"command": "ls"}
+
+
 def test_classic_tier_b_retry_preserves_signed_thinking(tmp_path):
     import subprocess
     from eval.agent import run_task as classic_run_task

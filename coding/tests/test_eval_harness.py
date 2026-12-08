@@ -691,7 +691,10 @@ def test_provider_key_never_reaches_shell_or_parquet_trace(repo, tmp_path, monke
     assert "SECRET_PROVIDER_KEY" not in env
     # /bin/sh adds PWD itself; it is not inherited from the harness.
     assert set(env) <= set(process_env(Path(env["HOME"]))) | {"PWD"}
-    assert env.get("PWD", env["HOME"]) == env["HOME"]
+    if env["HOME"] == "/tmp/.fh-home":
+        assert env["TMPDIR"] == "/tmp/.fh-tmp"
+    else:
+        assert env.get("PWD", env["HOME"]) == env["HOME"]
     encoded = json.dumps(trace)
     assert secret not in encoded and "SECRET_PROVIDER_KEY" not in encoded
     assert os.environ["SECRET_PROVIDER_KEY"] == secret

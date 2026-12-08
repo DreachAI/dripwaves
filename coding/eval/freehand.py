@@ -442,9 +442,17 @@ def _execute_bash(
 
     before_changes = _changes(workspace, pristine)
     t0 = time.monotonic()
+    # Keep HOME/TMPDIR/XDG caches in bwrap's isolated /tmp tmpfs rather than inside the workspace
+    # repo so tools like Vitest 5 (`.local/share/vitest/.vitest-secret-token`) and mktemp scratch
+    # dirs never pollute frozen-tree style audits (matches workdesk/harness.py:283).
+    effective_cmd = (
+        'mkdir -p /tmp/.fh-home /tmp/.fh-tmp && '
+        'export HOME=/tmp/.fh-home TMPDIR=/tmp/.fh-tmp; '
+        f"{cmd}"
+    ) if sandboxed() else cmd
     raw_res = command(
         workspace,
-        cmd,
+        effective_cmd,
         timeout=effective_timeout,
         allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
         binds=((context.root, CONTEXT_MOUNT),) if context is not None else (),

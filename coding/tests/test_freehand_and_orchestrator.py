@@ -707,6 +707,25 @@ def test_freeze_all_424_tasks_with_refactor_clean_and_bug_hunt_fingerprints(tmp_
                                if t["task_id"] == "rc_01_invoice_fee_slop"), BENCHMARKS_DIR)[8]
 
 
+def test_freehand_bash_keeps_home_and_tmpdir_outside_workspace_in_bwrap(tmp_path):
+    """Vitest/tool caches written under HOME/TMPDIR must land in bwrap's /tmp, never inside the repo."""
+    from eval.freehand import _execute_bash
+    if not sandboxed():
+        pytest.skip("bubblewrap unavailable")
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "index.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    res = _execute_bash(
+        ws,
+        {"command": 'printf "HOME=%s TMPDIR=%s\\n" "$HOME" "$TMPDIR"; mkdir -p "$HOME/.local/share" && touch "$HOME/.local/share/tok"'},
+    )
+    assert res["ok"] is True
+    assert "HOME=/tmp/.fh-home TMPDIR=/tmp/.fh-tmp" in res["output"]
+    assert res["mutates"] is False
+    assert not (ws / ".local").exists()
+
+
+
 def test_run_refactor_clean_and_bug_hunt_fix_and_review_end_to_end(tmp_path):
     """A gold-writing model passes refactor_clean, bug_hunt (fix) and bug_hunt:review through their own runners,
     and never sees gold/, hidden tests or bugs.json in its workspace."""

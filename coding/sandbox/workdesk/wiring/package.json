@@ -1,0 +1,20 @@
+{
+  "name": "@workdesk/wiring",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./door": "./door.ts",
+    "./modules": "./modules.ts",
+    "./worker": "./worker.ts"
+  },
+  "dependencies": {
+    "@workdesk/alerts": "workspace:*",
+    "@workdesk/base": "workspace:*",
+    "@workdesk/billing": "workspace:*",
+    "@workdesk/dispatch": "workspace:*",
+    "@workdesk/orders": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2"
+  }
+}

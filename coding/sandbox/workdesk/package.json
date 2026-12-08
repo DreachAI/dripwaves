@@ -1,0 +1,19 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "oxfmt --check --threads 8 && oxlint --threads 8 && knip && node style/audit.mjs && tsc --noEmit -p tsconfig.json",
+    "format": "oxfmt --threads 8",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "knip": "6.53.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@10.34.6"
+}

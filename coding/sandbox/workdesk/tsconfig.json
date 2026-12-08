@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "allowJs": true
+  },
+  "include": [
+    "*.ts",
+    "base/**/*.ts",
+    "alerts/**/*.ts",
+    "orders/**/*.ts",
+    "dispatch/**/*.ts",
+    "billing/**/*.ts",
+    "wiring/**/*.ts",
+    "apps/web/**/*.ts",
+    "style/**/*.ts",
+    "style/*.mjs"
+  ]
+}

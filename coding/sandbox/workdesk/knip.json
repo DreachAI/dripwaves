@@ -1,0 +1,23 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "includeEntryExports": true,
+  "workspaces": {
+    ".": {
+      "entry": [],
+      "project": ["*.ts"]
+    },
+    "wiring": {
+      "includeEntryExports": false,
+      "project": ["**/*.ts"]
+    },
+    "style": {
+      "includeEntryExports": false,
+      "project": ["**/*.{ts,mjs}"]
+    },
+    "apps/web": {
+      "includeEntryExports": false,
+      "entry": ["server.ts"],
+      "project": ["**/*.ts"]
+    }
+  }
+}

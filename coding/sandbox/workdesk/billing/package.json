@@ -1,0 +1,22 @@
+{
+  "name": "@workdesk/billing",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contract": "./contract.ts",
+    "./routes": "./routes.ts",
+    "./ops/*": "./ops/*.ts"
+  },
+  "scripts": {
+    "test": "vitest run --config ../vitest.config.ts --project billing"
+  },
+  "dependencies": {
+    "@workdesk/base": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@workdesk/orders": "workspace:*",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,13 @@
+[project]
+name = "dripsquirtle-core"
+version = "0.1.0"
+description = "DripSquirtle store (SQLite WAL + Zstd Parquet) and eval harness"
+requires-python = ">=3.11"
+dependencies = ["pyarrow", "duckdb"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -50,15 +50,29 @@ needs_bwrap = pytest.mark.skipif(grade._bubblewrap() is None, reason="bubblewrap
 @needs_bwrap
 def test_candidate_commands_never_see_provider_secrets_or_host_home(tmp_path):
     home = shlex.quote(str(Path.home()))
-    result = grade.command(tmp_path, f'echo "key=${{OPENAI_API_KEY:-none}}"; ls -A {home} 2>/dev/null')
-    # Only the read-only Node toolchain mount (e.g. ~/.local/opt/node) may show up under the host HOME.
-    assert result["output"].split()[0] == "key=none" and set(result["output"].split()[1:]) <= {".local"}
+    result = grade.command(tmp_path, f'echo "key=${{OPENAI_API_KEY:-none}}"; cd {home} && find . -mindepth 1 -maxdepth 3')
+    assert result["output"].split()[0] == "key=none"
+    # Only the read-only toolchain mounts (Node prefix, pnpm launcher, corepack cache) and their parents show up
+    # under the host HOME: never ~/.local/bin neighbours such as gh or claude, nor any other cache.
+    mounts = [path for path in (grade._node_prefix(), grade._pnpm(), grade._corepack_home()) if path]
+    for seen in (Path.home() / rel for rel in result["output"].split()[1:]):
+        assert any(mount.is_relative_to(seen) or seen.is_relative_to(mount) for mount in mounts), seen
     script = tmp_path / "probe.mjs"
     script.write_text("console.log(JSON.stringify(Object.keys(process.env).sort()));", encoding="utf-8")
     sealed = grade.sealed_node(tmp_path, "probe.mjs")
     assert sealed["completed"]
-    assert set(json.loads(sealed["output"])) <= {"PATH", "HOME", "TMPDIR", "LANG", "NODE_ENV",
+    assert set(json.loads(sealed["output"])) <= {"PATH", "HOME", "TMPDIR", "LANG", "NODE_ENV", "COREPACK_HOME",
                                                   "NODE_DISABLE_COMPILE_CACHE", "PWD", "SHLVL", "_", "OLDPWD"}
+
+
+@needs_bwrap
+@pytest.mark.skipif(shutil.which("pnpm") is None, reason="pnpm not installed")
+def test_agents_run_pnpm_offline_in_the_sandbox_without_writing_caches_into_the_repo(tmp_path):
+    # The first live pilot failed every workdesk `pnpm check` with `pnpm: not found` inside bubblewrap.
+    (tmp_path / "package.json").write_text('{"scripts": {"check": "echo checked"}}', encoding="utf-8")
+    result = grade.command(tmp_path, "pnpm --version && pnpm run check")
+    assert result["returncode"] == 0 and "checked" in result["output"], result["output"]
+    assert [path.name for path in tmp_path.iterdir()] == ["package.json"]
 
 
 @needs_bwrap
@@ -357,7 +371,7 @@ def test_freehand_bash_hides_secrets_and_host_never_writes_through_agent_symlink
 
     victim = tmp_path / "victim.txt"
     victim.write_text("host file", encoding="utf-8")
-    context = EditableContext(work)
+    context = EditableContext(tmp_path / "context")
     context.save([{"role": "user", "content": "hi"}])
     for planted in (context.transcript_path, context.history_path):
         planted.unlink()

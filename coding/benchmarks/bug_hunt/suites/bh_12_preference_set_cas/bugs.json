@@ -1,0 +1,20 @@
+[
+  {
+    "bug_id": "duplicate-topics", "file": "src/preferences.ts", "line_range": [40, 42],
+    "severity": "medium", "category": "set equality", "title": "Duplicate topics break set comparison",
+    "keywords": ["duplicate topics", "set comparison", "set equality", "duplicate entries", "deduplicate"],
+    "explanation": "Comparing raw length and one-way membership can reject equivalent sets or accept different sets with duplicate expected entries."
+  },
+  {
+    "bug_id": "revision-fence", "file": "src/store.ts", "line_range": [39, 50],
+    "severity": "high", "category": "concurrency", "title": "Prepared updates can commit against the same version",
+    "keywords": ["same version", "check then act", "lost update", "concurrent", "recheck version"],
+    "explanation": "Preparation yields after the version check; another write can commit in that interval, and the first write still overwrites that version."
+  },
+  {
+    "bug_id": "rejected-mutation", "file": "src/store.ts", "line_range": [46, 47],
+    "severity": "high", "category": "atomicity", "title": "Rejected transition publishes its new topics",
+    "keywords": ["rejected transition", "partially mutates", "topics before", "validation first", "partial mutation"],
+    "explanation": "The store replaces cached topics before validating the delivery/channel combination, so a failed update still changes subscription routing."
+  }
+]

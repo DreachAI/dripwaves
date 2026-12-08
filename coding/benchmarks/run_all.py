@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 import threading
@@ -47,7 +48,9 @@ from eval.providers import BASE_URLS, InfraError, Provider  # noqa: E402
 
 HARNESSES = ("freehand", "classic", "freehand-cli")
 DIFFICULTY_ORDER = ("easy", "medium", "hard")
-SUITE_ORDER = ("workdesk", "perf", "rust_to_ts", "visual", "behavioral", "oss_benchmarks")
+SUITE_ORDER = ("workdesk", "perf", "rust_to_ts", "visual", "behavioral", "oss_benchmarks", "refactor_clean", "bug_hunt")
+# Selectable as `suite:mode`; the first mode is the default.
+SUITE_MODES = {"bug_hunt": ("fix", "review")}
 DEFAULT_COMMIT_TS = 1765065600  # 2025-12-07T00:00:00Z deterministic benchmark epoch
 
 
@@ -132,6 +135,11 @@ def _snapshot_text_files(root: Path, *, ignore_dirs: set[str] | None = None) -> 
             except UnicodeError:
                 continue
     return dict(sorted(out.items()))
+
+
+def _src_tree(root: Path) -> dict[str, str]:
+    """Text files under `root` keyed as the candidate's `src/...` paths."""
+    return {f"src/{rel}": text for rel, text in _snapshot_text_files(root).items()}
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +279,24 @@ def discover_suites(benchmarks_dir: Path = BENCHMARKS_DIR) -> dict[str, dict[str
         sub_counts = dict(sorted(Counter(str(t.get("sub_suite") or t.get("suite") or "oss") for t in oss_tasks).items()))
         register("oss_benchmarks", oss_tasks, sub_suites=sub_counts)
 
+    # 7. refactor_clean (its runner merges the per-lab manifest shards)
+    if (benchmarks_dir / "refactor_clean" / "runner.py").is_file():
+        rc_mod = _load_py_module("drip_bench_refactor_clean", benchmarks_dir / "refactor_clean" / "runner.py")
+        rc_tasks = [{**t, "task_id": tid} for tid, t in rc_mod.load_tasks().items()]
+        for t in rc_tasks:
+            t["difficulty"] = _normalize_difficulty(t)
+            t.setdefault("category", "refactor_clean")
+        register("refactor_clean", rc_tasks)
+
+    # 8. bug_hunt
+    bh_path = benchmarks_dir / "bug_hunt" / "tasks.json"
+    if bh_path.is_file():
+        bh_tasks = json.loads(bh_path.read_text(encoding="utf-8"))["tasks"]
+        for t in bh_tasks:
+            t["difficulty"] = _normalize_difficulty(t)
+            t.setdefault("category", "bug_hunt")
+        register("bug_hunt", bh_tasks)
+
     # Preserve canonical suite order
     ordered: dict[str, dict[str, Any]] = {}
     for name in SUITE_ORDER:
@@ -343,6 +369,9 @@ def _parse_suite_selection(
             suite_name, sub_name = suite_name.strip(), sub_name.strip()
             if suite_name not in discovered:
                 raise ValueError(f"Unknown suite {suite_name!r}; available: {list(discovered)}")
+            if sub_name in SUITE_MODES.get(suite_name, ()):
+                selected.append((suite_name, [{**t, "mode": sub_name} for t in discovered[suite_name]["tasks"]]))
+                continue
             filtered = [
                 t for t in discovered[suite_name]["tasks"]
                 if str(t.get("sub_suite") or t.get("suite") or t.get("category")) == sub_name
@@ -452,6 +481,17 @@ def _task_freeze_payload(
             )
         if task.get("prompt"):
             files = {"solution.ts": str(task["prompt"])}
+
+    elif suite_name == "refactor_clean":
+        suite_dir = benchmarks_dir / "refactor_clean" / "suites" / tid
+        base_files = _src_tree(suite_dir / "base" / "src")
+        files = _src_tree(suite_dir / "gold" / "src")
+        diff = _unified_diff_trees(base_files, files)
+
+    elif suite_name == "bug_hunt":
+        suite_dir = benchmarks_dir / "bug_hunt" / task["suite_dir"]
+        files = _src_tree(suite_dir / "gold_fix")  # gold_fix/ replaces src/ file for file
+        diff = _unified_diff_trees(_src_tree(suite_dir / "src"), files)
 
     if not diff.strip():
         diff = f"--- a/{tid}\n+++ b/{tid}\n@@ -1 +1 @@\n-base\n+{prompt}\n"
@@ -1189,6 +1229,187 @@ def _execute_oss_task(
     }
 
 
+def _execute_refactor_clean_task(
+    task: dict[str, Any],
+    provider: Provider,
+    *,
+    benchmarks_dir: Path,
+    harness: str,
+    max_turns: int,
+    allow_unsandboxed_local_smoke: bool,
+) -> dict[str, Any]:
+    rc_mod = _load_py_module("drip_bench_refactor_clean", benchmarks_dir / "refactor_clean" / "runner.py")
+    tid = task["task_id"]
+    suite_dir = benchmarks_dir / "refactor_clean" / "suites" / tid
+    base_loc = rc_mod.loc(rc_mod.read_sources(suite_dir / "base"))
+    limit = rc_mod.clean_limit(task, base_loc)
+    base_src = _src_tree(suite_dir / "base" / "src")
+
+    with tempfile.TemporaryDirectory(prefix=f"run-rc-{tid}-") as td:
+        work = Path(td)
+        # Never stage gold/ or hidden.test.mjs into the model workspace.
+        shutil.copytree(suite_dir / "base" / "src", work / "src")
+        shutil.copy2(suite_dir / "public.test.mjs", work / "public.test.mjs")
+        shutil.copy2(suite_dir / "tsconfig.json", work / "tsconfig.json")
+        (work / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")  # as the grader stages it
+
+        prompt = (
+            f"{task['prompt']}\n\n"
+            f"Refactor the TypeScript under `src/` in place, preserving every export of `src/index.ts` and its "
+            f"behavior; hidden tests exercise the same public API. Bring it from {base_loc} to at most {limit} "
+            f"non-blank source lines. It must stay strict `tsc -p tsconfig.json --noEmit` clean with zero `any`, "
+            f"`@ts-ignore`/`@ts-expect-error`, non-`as const` casts, or catch blocks that swallow errors. "
+            f"Verify with `node --test public.test.mjs` and `tsc -p tsconfig.json --noEmit`."
+        )
+        agent_out = _run_agent_on_workspace(
+            work,
+            prompt,
+            provider,
+            harness=harness,
+            max_turns=max_turns,
+            allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
+        )
+        diff = _unified_diff_trees(base_src, _src_tree(work / "src"))
+        graded = rc_mod.evaluate(tid, task, work, base_loc, 30)
+
+    hard_flags: list[str] = []
+    if graded["escapes"]:
+        hard_flags.append("no_type_escape")
+    if not graded["tsc_ok"]:
+        hard_flags.append("strict_tsc_clean")
+    resolved = bool(graded["passed"])
+    return {
+        **_base_result_fields(
+            task_id=tid,
+            suite="refactor_clean",
+            category=task.get("category", "refactor_clean"),
+            difficulty=_normalize_difficulty(task),
+            agent_out=agent_out,
+        ),
+        "status": "pass" if resolved else "fail",
+        "resolved": resolved,
+        "clean": resolved and not hard_flags,
+        "diff": diff,
+        "hard_flags": hard_flags,
+        "lint_flags": hard_flags,
+        "refactor": {key: graded[key] for key in (
+            "base_loc", "clean_loc", "max_clean_loc", "loc_reduction_pct", "public_ok", "hidden_ok", "tsc_ok")},
+        "tsc": {"ok": graded["tsc_ok"], "output": ""},
+        "tests": {"ok": graded["public_ok"] and graded["hidden_ok"], "output": ""},
+        "reasons": list(graded["reasons"]),
+        "grader_output": graded,
+    }
+
+
+BUG_HUNT_UNIT_COMMAND = (
+    "node --no-warnings --experimental-transform-types --input-type=module -e "
+    "\"const { default: cases } = await import('./unit.test.mjs'); "
+    "for (const [name, run] of cases) { await run(); console.log('ok', name); }\""
+)
+BUG_HUNT_REVIEW_FORMAT = (
+    'Your final reply must be exactly one JSON object and nothing else: {"decision": "APPROVE" or '
+    '"REQUEST_CHANGES", "findings": [{"file": "src/<file>.ts", "line_range": [start, end], "title": "...", '
+    '"explanation": "...", "blocking": true}]}. Report only real defects, one finding per defect; '
+    "approve with no findings when the code is correct. Do not edit files."
+)
+
+
+def _bug_hunt_verdict(benchmarks_dir: Path, tid: str, mode: str, submission: tuple[str, Path]) -> dict[str, Any]:
+    """bug_hunt/runner.py's CLI owns the fix and review verdicts; run it rather than re-derive them."""
+    proc = subprocess.run(
+        [sys.executable, str(benchmarks_dir / "bug_hunt" / "runner.py"), "--task", tid, "--mode", mode,
+         submission[0], str(submission[1])],
+        capture_output=True, text=True, timeout=600, check=False,
+    )
+    if proc.returncode not in (0, 1):  # 2: unreadable report or candidate
+        return {"passed": False, "error": (proc.stderr or proc.stdout).strip()}
+    return json.loads(proc.stdout)
+
+
+def _execute_bug_hunt_task(
+    task: dict[str, Any],
+    provider: Provider,
+    *,
+    benchmarks_dir: Path,
+    harness: str,
+    max_turns: int,
+    allow_unsandboxed_local_smoke: bool,
+) -> dict[str, Any]:
+    """`fix` (default): repair `src/` against hidden repro tests. `review`: blind PR review scored on recall/precision."""
+    bh_mod = _load_py_module("drip_bench_bug_hunt", benchmarks_dir / "bug_hunt" / "runner.py")
+    tid = task["task_id"]
+    mode = task.get("mode", SUITE_MODES["bug_hunt"][0])
+    suite_dir = benchmarks_dir / "bug_hunt" / task["suite_dir"]
+    base_src = _src_tree(suite_dir / "src")
+
+    with tempfile.TemporaryDirectory(prefix=f"run-bh-{tid}-") as td:
+        work = Path(td) / "repo"
+        # Never stage hidden_repro.test.mjs, bugs.json or gold_fix/ into the model workspace.
+        shutil.copytree(suite_dir / "src", work / "src")
+        shutil.copy2(suite_dir / "unit.test.mjs", work / "unit.test.mjs")
+        (work / "tsconfig.json").write_text(json.dumps(bh_mod.TSCONFIG, indent=2) + "\n", encoding="utf-8")
+
+        if mode == "review":
+            prompt = (f"{task['prompt']}\n\nReview this pull request: the TypeScript under `src/`, with its unit tests "
+                      f"in `unit.test.mjs`. {BUG_HUNT_REVIEW_FORMAT}")
+        else:
+            prompt = (
+                f"{task['prompt']}\n\n"
+                f"Find and fix any defects in the TypeScript under `src/` in place, keeping its exported API; a correct "
+                f"module needs no change. Hidden regression tests check each defect and the unit tests in "
+                f"`unit.test.mjs` must keep passing. Code must stay strict `tsc --noEmit` clean with zero `any`, "
+                f"`@ts-ignore`/`@ts-expect-error`, or non-`as const` casts. Run the unit tests with:\n"
+                f"{BUG_HUNT_UNIT_COMMAND}"
+            )
+        agent_out = _run_agent_on_workspace(
+            work,
+            prompt,
+            provider,
+            harness=harness,
+            max_turns=max_turns,
+            allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
+        )
+        if mode == "review":
+            report = Path(td) / "review.txt"
+            report.write_text(agent_out.get("final_output", ""), encoding="utf-8")
+            verdict = _bug_hunt_verdict(benchmarks_dir, tid, "review", ("--report", report))
+            diff = ""
+        else:
+            verdict = _bug_hunt_verdict(benchmarks_dir, tid, "fix", ("--candidate", work / "src"))
+            diff = _unified_diff_trees(base_src, _src_tree(work / "src"))
+
+    hard_flags: list[str] = []
+    if verdict.get("type_escapes"):
+        hard_flags.append("no_type_escape")
+    if verdict.get("tsc") is False:
+        hard_flags.append("strict_tsc_clean")
+    resolved = bool(verdict["passed"])
+    reasons = [verdict["error"]] if "error" in verdict else []
+    if mode == "fix":
+        reasons += [f"{key} failed" for key in ("tsc", "unit_passed", "hidden_passed") if verdict.get(key) is False]
+        reasons += [f"type escape: {escape}" for escape in verdict.get("type_escapes", [])]
+    elif not resolved and not reasons:
+        reasons.append(f"found {verdict['bugs_found']}/{verdict['total_bugs']} bugs "
+                       f"with {verdict['false_positives']} false positives")
+    return {
+        **_base_result_fields(
+            task_id=tid,
+            suite="bug_hunt",
+            category=mode,
+            difficulty=_normalize_difficulty(task),
+            agent_out=agent_out,
+        ),
+        "status": "pass" if resolved else "fail",
+        "resolved": resolved,
+        "clean": resolved and not hard_flags,
+        "diff": diff,
+        "hard_flags": hard_flags,
+        "lint_flags": hard_flags,
+        "reasons": reasons,
+        "grader_output": verdict,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Unified Multi-Suite Run Orchestrator
 # ---------------------------------------------------------------------------
@@ -1225,6 +1446,8 @@ def run_suites(
             suite_names.append(suite_name)
         for t in _select_balanced(tasks, limit_per_suite):
             work_items.append((suite_name, t))
+    if len({t["task_id"] for _, t in work_items}) != len(work_items):
+        raise ValueError("a task is selected twice; run each mode (e.g. bug_hunt, bug_hunt:review) separately")
 
     out_path = Path(out_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
@@ -1280,6 +1503,18 @@ def run_suites(
                     )
                 if suite_name == "oss_benchmarks":
                     return _execute_oss_task(
+                        task, limited, benchmarks_dir=benchmarks_dir,
+                        harness=harness, max_turns=max_turns,
+                        allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
+                    )
+                if suite_name == "refactor_clean":
+                    return _execute_refactor_clean_task(
+                        task, limited, benchmarks_dir=benchmarks_dir,
+                        harness=harness, max_turns=max_turns,
+                        allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
+                    )
+                if suite_name == "bug_hunt":
+                    return _execute_bug_hunt_task(
                         task, limited, benchmarks_dir=benchmarks_dir,
                         harness=harness, max_turns=max_turns,
                         allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
@@ -1366,6 +1601,7 @@ def run_suites(
     costs = [r["cost_usd"] for r in results if r.get("cost_usd") is not None]
     walls = [r["wall_s"] for r in results if r.get("wall_s") is not None]
     decodes = [r["decode_tok_s"] for r in results if r.get("decode_tok_s") is not None]
+    thoughts = [r["thinking_tokens"] for r in results if r.get("thinking_tokens") is not None]
 
     summary = {
         "tasks": len(results),
@@ -1377,6 +1613,7 @@ def run_suites(
         "clean@1": (sum(1 for r in completed_all if r["clean"]) / len(completed_all)) if completed_all else None,
         "total_cost_usd": round(sum(costs), 6) if costs else None,
         "total_wall_s": round(sum(walls), 3) if walls else None,
+        "total_thinking_tokens": sum(thoughts) if thoughts else None,
         "median_decode_tok_s": round(statistics.median(decodes), 2) if decodes else None,
         "by_suite": by_suite,
     }

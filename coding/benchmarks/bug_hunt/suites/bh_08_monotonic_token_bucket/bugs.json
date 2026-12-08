@@ -1,0 +1,20 @@
+[
+  {
+    "bug_id": "burst-capacity", "file": "src/bucket.ts", "line_range": [61, 63],
+    "severity": "high", "category": "arithmetic", "title": "Refill clamps the increment but can exceed capacity",
+    "keywords": ["exceed capacity", "clamps the increment", "cap the balance", "burst cap", "overfill"],
+    "explanation": "Refill clamps just the incoming credit, then adds it to a nonempty balance, allowing more than a full burst."
+  },
+  {
+    "bug_id": "negative-consumption", "file": "src/bucket.ts", "line_range": [46, 53],
+    "severity": "medium", "category": "validation", "title": "Negative cost increases the token balance",
+    "keywords": ["negative cost", "negative consumption", "negative tokens", "reject negative", "subtracts a negative"],
+    "explanation": "A negative withdrawal passes the insufficient-credit check. Subtracting that value increases available tokens."
+  },
+  {
+    "bug_id": "clock-rebase", "file": "src/bucket.ts", "line_range": [57, 62],
+    "severity": "high", "category": "scheduling", "title": "Backward clock reset retains the obsolete anchor and stalls refill",
+    "keywords": ["backward clock", "obsolete anchor", "clock reset", "stalls refill", "clock rebase"],
+    "explanation": "A backward reading is dropped without rebasing the timestamp, leaving the bucket frozen while a restarted clock advances below the old watermark."
+  }
+]

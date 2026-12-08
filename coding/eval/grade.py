@@ -25,14 +25,37 @@ def _node_prefix() -> Path | None:
     return prefix if prefix and not prefix.is_relative_to("/usr") else None
 
 
+_SYSTEM_MOUNTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/alternatives", "/etc/ld.so.cache")
+
+
+@functools.lru_cache(maxsize=1)
+def _pnpm() -> Path | None:
+    """The host pnpm launcher (a corepack shim in ~/.local/bin on DripPC) when no sandbox mount already holds it."""
+    pnpm = shutil.which("pnpm")
+    mounted = (*_SYSTEM_MOUNTS, *([_node_prefix()] if _node_prefix() else []))
+    return Path(pnpm) if pnpm and not any(Path(pnpm).parent.is_relative_to(root) for root in mounted) else None
+
+
+@functools.lru_cache(maxsize=1)
+def _corepack_home() -> Path | None:
+    """Corepack's download cache: pnpm runs offline from it, so HOME=repo never gains a `.cache` download."""
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    home = Path(os.environ.get("COREPACK_HOME") or Path(cache) / "node" / "corepack")
+    return home if home.is_dir() else None
+
+
 def process_env(repo: Path) -> dict[str, str]:
     """Allowlist, not a secret-name denylist; provider credentials stay in Python."""
     path = os.environ.get("PATH", os.defpath)
-    if _node_prefix():  # The sandbox mounts only this toolchain, so name it before host-only PATH entries.
-        path = f"{_node_prefix() / 'bin'}:{path}"
-    return {"PATH": path, "HOME": str(repo), "TMPDIR": str(repo),
-            "LANG": "C.UTF-8", "NODE_ENV": "test",
-            "NODE_DISABLE_COMPILE_CACHE": "1"}  # tsc must not write binary caches into the submitted diff.
+    # The sandbox mounts only these toolchains, so name them before host-only PATH entries.
+    for tool_bin in ([_pnpm().parent] if _pnpm() else []) + ([_node_prefix() / "bin"] if _node_prefix() else []):
+        path = f"{tool_bin}:{path}"
+    env = {"PATH": path, "HOME": str(repo), "TMPDIR": str(repo),
+           "LANG": "C.UTF-8", "NODE_ENV": "test",
+           "NODE_DISABLE_COMPILE_CACHE": "1"}  # tsc must not write binary caches into the submitted diff.
+    if _corepack_home():
+        env["COREPACK_HOME"] = str(_corepack_home())
+    return env
 
 
 def _run(repo: Path, args: list[str] | str, timeout: float = 120, input: str | None = None) -> dict:
@@ -53,11 +76,19 @@ def _run(repo: Path, args: list[str] | str, timeout: float = 120, input: str | N
 def _sandbox_args(executable: str) -> list[str]:
     args = [executable, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
             "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
-    toolchain = [str(_node_prefix())] if _node_prefix() else []
-    for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/alternatives", "/etc/ld.so.cache", *toolchain):
+    toolchain = [str(path) for path in (_node_prefix(), _corepack_home()) if path]
+    for path in (*_SYSTEM_MOUNTS, *toolchain):
         if Path(path).exists():
             args += ["--ro-bind", path, path]
+    pnpm = _pnpm()
+    if pnpm:  # Only the launcher, never its neighbours in ~/.local/bin; a shim's target is in a mounted toolchain.
+        args += ["--symlink", str(pnpm.resolve()), str(pnpm)] if pnpm.is_symlink() else ["--ro-bind", str(pnpm), str(pnpm)]
     return args + ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+
+
+def sandboxed() -> bool:
+    """Whether `command` runs in bubblewrap, where `binds` mount at their sandbox paths."""
+    return _bubblewrap() is not None
 
 
 @functools.lru_cache(maxsize=1)
@@ -71,13 +102,17 @@ def _bubblewrap() -> str | None:
 
 def command(repo: Path, args: list[str] | str, timeout: float = 120, *,
             allow_unsandboxed_local_smoke: bool = False, input: str | None = None,
-            ro_binds: tuple[Path | str, ...] = ()) -> dict:
-    """Run in bubblewrap with only `repo` writable; `ro_binds` adds read-only trusted inputs (harness, browser)."""
+            ro_binds: tuple[Path | str, ...] = (), binds: tuple[tuple[Path, str], ...] = ()) -> dict:
+    """Run in bubblewrap with only `repo` writable; `ro_binds` adds read-only trusted inputs (harness, browser).
+
+    `binds` mounts extra writable host directories at sandbox paths (FreeHand's context outside the repo).
+    """
     repo = repo.resolve()
     executable = _bubblewrap()
     if executable:
         argv = ["/bin/sh", "-c", args] if isinstance(args, str) else list(args)
         extra = [arg for path in map(str, ro_binds) for arg in ("--ro-bind", path, path)]
+        extra += [arg for host, target in binds for arg in ("--bind", str(host), target)]
         args = _sandbox_args(executable) + extra + [
             "--dir", str(repo.parent), "--bind", str(repo), str(repo), "--chdir", str(repo), "--", *argv,
         ]

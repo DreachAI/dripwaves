@@ -1,0 +1,32 @@
+[
+  {
+    "bug_id": "double-release", "file": "src/ledger.ts", "line_range": [72, 78],
+    "severity": "high", "category": "state machine", "title": "Double release over-credits the source",
+    "keywords": ["double release", "already released", "second release", "credits twice", "already settled"],
+    "explanation": "Release only excludes captured holds. A previously released hold posts the principal and fee back to its source again."
+  },
+  {
+    "bug_id": "negative-display", "file": "src/terms.ts", "line_range": [28, 31],
+    "severity": "medium", "category": "accounting", "title": "Negative available balance is displayed as positive",
+    "keywords": ["negative available", "sign", "negative balance", "absolute value", "minus"],
+    "explanation": "The formatter uses the absolute magnitude without a minus sign, making an existing deficit look like available funds."
+  },
+  {
+    "bug_id": "installment-fee", "file": "src/ledger.ts", "line_range": [90, 95],
+    "severity": "high", "category": "rounding", "title": "Refund installments round the fee separately",
+    "keywords": ["refund installments", "round the fee", "partial refund", "cumulative refund", "fee rounding"],
+    "explanation": "Rounding each refund independently can return more or less than the fee for their combined principal."
+  },
+  {
+    "bug_id": "replay-digest", "file": "src/ledger.ts", "line_range": [43, 46],
+    "severity": "high", "category": "idempotency", "title": "Replay ignores a changed payload digest",
+    "keywords": ["payload digest", "receipt key", "different terms", "mismatched payload", "idempotency mismatch"],
+    "explanation": "The receipt contains the original digest but the replay branch returns it even when the same key is reused for different escrow terms."
+  },
+  {
+    "bug_id": "inclusive-expiry", "file": "src/ledger.ts", "line_range": [101, 107],
+    "severity": "medium", "category": "scheduling", "title": "Sweep skips holds expiring exactly at now",
+    "keywords": ["expiring exactly", "inclusive", "expiry boundary", "less than", "equal expiry"],
+    "explanation": "The strict less-than comparison leaves the hold reserved for an extra sweep when expiresAt equals now."
+  }
+]

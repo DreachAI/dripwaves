@@ -1,0 +1,32 @@
+[
+  {
+    "bug_id": "transport-signal",
+    "file": "src/sender.ts",
+    "line_range": [56, 58],
+    "severity": "high",
+    "category": "cancellation",
+    "title": "Fetch does not receive the abort signal",
+    "keywords": ["abort signal", "abortsignal", "forward signal", "in-flight", "transport cancellation"],
+    "explanation": "The sender checks cancellation locally but does not pass the signal to the transport, so a pending fetch cannot see cancellation."
+  },
+  {
+    "bug_id": "retry-policy",
+    "file": "src/sender.ts",
+    "line_range": [62, 65],
+    "severity": "high",
+    "category": "retry",
+    "title": "Retry-After is ignored and permanent responses keep retrying",
+    "keywords": ["retry-after", "permanent responses", "unbounded retry", "retries 400", "retry budget", "terminal response"],
+    "explanation": "429 responses use local delay rather than Retry-After; responses below 500 never hit the attempt cutoff, including permanent 400 responses."
+  },
+  {
+    "bug_id": "shutdown-release",
+    "file": "src/sender.ts",
+    "line_range": [44, 52],
+    "severity": "high",
+    "category": "recovery",
+    "title": "Shutdown leaves unprocessed jobs claimed",
+    "keywords": ["jobs claimed", "claimed batch", "release claims", "unprocessed jobs", "not released", "requeue"],
+    "explanation": "Draining claims the batch before processing. If cancellation interrupts the loop, no cleanup releases current or remaining unsettled claims."
+  }
+]

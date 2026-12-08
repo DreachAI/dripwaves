@@ -9,8 +9,8 @@ Attribution:
 Security & Benchmark Hardening:
     - All `bash` calls execute inside `eval.grade.command` (hardened `bwrap` namespaces
       with scrubbed `process_env(repo)` allowlist — zero provider keys or host paths leak).
-    - Editable context files live in `<workspace>/.freehand/` during execution and are
-      always stripped before diffing/grading so they never enter the evaluated repo diff.
+    - Editable context files live in a host temp directory outside the workspace, mounted
+      writable at `/tmp/freehand` in the sandbox, so they never enter the evaluated tree.
     - Interleaved reasoning (`reasoning_content` for local_vllm/Qwen4, signed Anthropic
       thinking blocks, and `raw_assistant_msg`) is preserved losslessly across turns and
       recorded into trajectories for SQLite + Zstd Parquet storage.
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent import apply_response, isolated_repo, safe_path
-from .grade import Snapshot, command, diagnostics, grade, process_env, shell_facts, working_diff
+from .grade import Snapshot, command, diagnostics, grade, process_env, sandboxed, shell_facts, working_diff
 from .providers import InfraError, Provider, Turn
 
 # ---------------------------------------------------------------------------
@@ -55,10 +55,16 @@ FREEHAND_PROMPT_TEMPLATE = (
     "so say what was produced and where.\n"
 )
 
+# The editable context lives in a host temp directory outside the workspace, mounted writable here in the
+# sandbox, so it never enters the graded tree (e.g. workdesk's frozen-tree `style/audit.mjs`).
+CONTEXT_MOUNT = "/tmp/freehand"
+# Upstream `freehand-cli` may still leave its own state directory in the workspace.
 FREEHAND_DIRNAME = ".freehand"
-TRANSCRIPT_RELPATH = f"{FREEHAND_DIRNAME}/transcript.json"
-HISTORY_RELPATH = f"{FREEHAND_DIRNAME}/history.md"
-OUTPUTS_RELPATH = f"{FREEHAND_DIRNAME}/outputs"
+LENGTH_NUDGE = (
+    "Your previous response hit the output token limit before emitting a tool call or final answer. "
+    "Continue now and emit your bash tool call in smaller increments."
+)
+MAX_LENGTH_RETRIES = 2
 
 DEFAULT_BASH_TIMEOUT_S = 120
 MAX_BASH_TIMEOUT_S = 300
@@ -87,8 +93,8 @@ def default_context_window(model: str | None) -> int:
 
 def build_system_prompt(
     *,
-    transcript_path: str = TRANSCRIPT_RELPATH,
-    history_path: str = HISTORY_RELPATH,
+    transcript_path: str = f"{CONTEXT_MOUNT}/transcript.json",
+    history_path: str = f"{CONTEXT_MOUNT}/history.md",
     provider_name: str = "local_vllm",
     extra_system: str = "",
 ) -> str:
@@ -223,7 +229,7 @@ def build_assistant_message(response: Turn) -> dict[str, Any]:
 
 
 def _cleanup_freehand_dir(workspace: Path) -> None:
-    """Remove `.freehand` workspace metadata before diffing or grading."""
+    """Remove the upstream CLI's `.freehand` workspace state before diffing or grading."""
     target = workspace / FREEHAND_DIRNAME
     if target.is_symlink() or target.is_file():
         target.unlink(missing_ok=True)
@@ -254,14 +260,20 @@ def _render_history_markdown(items: list[dict[str, Any]]) -> str:
 
 
 class EditableContext:
-    """Manages `<workspace>/.freehand/{transcript.json,history.md}` for model-driven context pruning."""
+    """Manages `{transcript.json,history.md,outputs/}` in `root` for model-driven context pruning.
 
-    def __init__(self, workspace: Path) -> None:
-        self.workspace = workspace
-        self.root = workspace / FREEHAND_DIRNAME
-        self.transcript_path = workspace / TRANSCRIPT_RELPATH
-        self.history_path = workspace / HISTORY_RELPATH
-        self.outputs_dir = workspace / OUTPUTS_RELPATH
+    `root` is a host directory outside the workspace; `shown_root` is where the agent sees it
+    (`CONTEXT_MOUNT` in the sandbox, the host path itself in an unsandboxed local smoke run).
+    """
+
+    def __init__(self, root: Path, shown_root: str = CONTEXT_MOUNT) -> None:
+        self.root = root
+        self.shown_root = shown_root
+        self.transcript_path = root / "transcript.json"
+        self.history_path = root / "history.md"
+        self.outputs_dir = root / "outputs"
+        self.shown_transcript = f"{shown_root}/transcript.json"
+        self.shown_history = f"{shown_root}/history.md"
         self.transcript_sha: str = ""
         self.history_sha: str = ""
         self.saved_len: int = 0  # count of non-system items at last save
@@ -291,6 +303,15 @@ class EditableContext:
         if mark_good and not self.edited_pending:
             self.last_good_items = json.loads(json.dumps(items))
 
+    def save_output(self, name: str, text: str) -> str:
+        """Spill a long tool output into outputs/ and return the path the agent sees."""
+        self._ensure_dirs()
+        target = self.outputs_dir / name
+        if target.is_symlink():
+            target.unlink()
+        target.write_text(text, encoding="utf-8", errors="replace")
+        return f"{self.shown_root}/outputs/{name}"
+
     def load_if_edited(self, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         """Reload model-edited transcript.json or history.md, preserving mid-turn appended tail items."""
         tail = items[self.saved_len:]
@@ -311,8 +332,8 @@ class EditableContext:
                 except Exception as exc:
                     return items, {
                         "ok": False,
-                        "source": TRANSCRIPT_RELPATH,
-                        "error": f"[harness] {TRANSCRIPT_RELPATH} was edited but could not be parsed ({exc}); keeping previous context.",
+                        "source": self.shown_transcript,
+                        "error": f"[harness] {self.shown_transcript} was edited but could not be parsed ({exc}); keeping previous context.",
                     }
                 before_count = self.saved_len
                 self.edited_pending = True
@@ -320,7 +341,7 @@ class EditableContext:
                 new_items = edited + tail
                 return new_items, {
                     "ok": True,
-                    "source": TRANSCRIPT_RELPATH,
+                    "source": self.shown_transcript,
                     "items_before": before_count,
                     "items_after": len(edited),
                     "tail_kept": len(tail),
@@ -338,12 +359,12 @@ class EditableContext:
                 self.edit_count += 1
                 summary_msg = {
                     "role": "user",
-                    "content": f"[Edited working history from {HISTORY_RELPATH}]\n\n{text}",
+                    "content": f"[Edited working history from {self.shown_history}]\n\n{text}",
                 }
                 new_items = [summary_msg] + tail
                 return new_items, {
                     "ok": True,
-                    "source": HISTORY_RELPATH,
+                    "source": self.shown_history,
                     "items_before": before_count,
                     "items_after": 1,
                     "tail_kept": len(tail),
@@ -357,13 +378,8 @@ class EditableContext:
 # ---------------------------------------------------------------------------
 
 
-def _filtered_changes(workspace: Path, pristine: Snapshot | None) -> set[str]:
-    if pristine is None:
-        return set()
-    return {
-        p for p in pristine.changes(workspace)
-        if p != FREEHAND_DIRNAME and not p.startswith(FREEHAND_DIRNAME + "/")
-    }
+def _changes(workspace: Path, pristine: Snapshot | None) -> set[str]:
+    return pristine.changes(workspace) if pristine is not None else set()
 
 
 def _execute_bash(
@@ -373,7 +389,8 @@ def _execute_bash(
     default_timeout: int = DEFAULT_BASH_TIMEOUT_S,
     max_timeout: int = MAX_BASH_TIMEOUT_S,
     output_max_chars: int = DEFAULT_TOOL_OUTPUT_MAX_CHARS,
-    output_file: Path | None = None,
+    context: EditableContext | None = None,
+    output_name: str = "",
     pristine: Snapshot | None = None,
     allow_unsandboxed_local_smoke: bool = False,
 ) -> dict[str, Any]:
@@ -423,30 +440,27 @@ def _execute_bash(
             }
         effective_timeout = min(parsed_timeout, max_timeout)
 
-    before_changes = _filtered_changes(workspace, pristine)
+    before_changes = _changes(workspace, pristine)
     t0 = time.monotonic()
     raw_res = command(
         workspace,
         cmd,
         timeout=effective_timeout,
         allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
+        binds=((context.root, CONTEXT_MOUNT),) if context is not None else (),
     )
     dur_s = round(time.monotonic() - t0, 3)
 
     full_output = str(raw_res.get("output") or "")
-    saved_rel: str | None = None
-    if output_file is not None and len(full_output) > output_max_chars:
+    saved: str | None = None
+    if context is not None and output_name and len(full_output) > output_max_chars:
         try:
-            output_file.parent.mkdir(parents=True, exist_ok=True)
-            if output_file.is_symlink() or not output_file.parent.resolve().is_relative_to(workspace.resolve()):
-                raise OSError(f"refusing to write through a symlink: {output_file}")
-            output_file.write_text(f"$ {cmd}\n{full_output}", encoding="utf-8", errors="replace")
-            saved_rel = str(output_file.relative_to(workspace))
+            saved = context.save_output(output_name, f"$ {cmd}\n{full_output}")
         except OSError:
-            saved_rel = None
+            saved = None
 
-    shown_output = truncate_middle(full_output, output_max_chars, saved_rel)
-    after_changes = _filtered_changes(workspace, pristine)
+    shown_output = truncate_middle(full_output, output_max_chars, saved)
+    after_changes = _changes(workspace, pristine)
     mutates = after_changes != before_changes
 
     return {
@@ -507,13 +521,15 @@ def run_freehand_workspace(
     model_name = getattr(base, "model", "")
     ctx_limit = context_window or default_context_window(model_name)
 
+    context_root = Path(tempfile.mkdtemp(prefix="freehand-ctx-"))
+    # Unsandboxed local smoke runs cannot mount it, so the agent is shown its host path there.
+    ctx = EditableContext(context_root, CONTEXT_MOUNT if sandboxed() else str(context_root))
     system_msg = {
         "role": "system",
-        "content": build_system_prompt(provider_name=str(provider_name), extra_system=extra_system),
+        "content": build_system_prompt(transcript_path=ctx.shown_transcript, history_path=ctx.shown_history,
+                                       provider_name=str(provider_name), extra_system=extra_system),
     }
     items: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
-    ctx = EditableContext(workspace)
-    ctx.save(items, mark_good=True)
 
     turns: list[dict[str, Any]] = []
     tool_trace: list[dict[str, Any]] = []
@@ -527,10 +543,12 @@ def run_freehand_workspace(
     total_completion_tokens = 0
     total_cached_tokens = 0
     decode_speeds: list[float] = []
+    length_retries = 0
     t_start = time.monotonic()
     final_output = ""
 
     try:
+        ctx.save(items, mark_good=True)
         for turn_idx in range(1, max_turns + 1):
             # Pick up any context edits made before this call
             items, edit_event = ctx.load_if_edited(items)
@@ -554,12 +572,10 @@ def run_freehand_workspace(
                         f"[harness] the API rejected your edited context ({exc}); restored last accepted transcript."
                     )
                     continue
-                _cleanup_freehand_dir(workspace)
                 exc.turns = turns  # type: ignore[attr-defined]
                 exc.diff = working_diff(workspace, pristine) if pristine is not None else ""  # type: ignore[attr-defined]
                 raise
             except Exception as exc:
-                _cleanup_freehand_dir(workspace)
                 exc.turns = turns  # type: ignore[attr-defined]
                 exc.diff = working_diff(workspace, pristine) if pristine is not None else ""  # type: ignore[attr-defined]
                 raise
@@ -583,7 +599,12 @@ def run_freehand_workspace(
                 decode_speeds.append(float(response.decode_tok_s))
 
             assistant_msg = build_assistant_message(response)
-            items.append(assistant_msg)
+            # A reply that spent the whole output budget thinking says nothing: drop it (an empty assistant
+            # message is invalid for some APIs) and nudge the model on, rather than ending with no work done.
+            truncated = (not response.tool_calls and not response.content.strip()
+                         and response.finish_reason in ("length", "max_tokens"))
+            if not truncated:
+                items.append(assistant_msg)
             if response.content:
                 final_output = response.content
 
@@ -615,9 +636,15 @@ def run_freehand_workspace(
                 turn_record["context_edit"] = edit_event
             turns.append(turn_record)
 
+            if truncated and length_retries < MAX_LENGTH_RETRIES:
+                length_retries += 1
+                turn_record["length_retry"] = length_retries
+                pending_notes.append(LENGTH_NUDGE)
+                continue
             if not response.tool_calls:
                 ctx.save(items, mark_good=True)
                 break
+            length_retries = 0
 
             for call_idx, call in enumerate(response.tool_calls, 1):
                 call_id = call.get("id", "") if isinstance(call, dict) else ""
@@ -644,14 +671,14 @@ def run_freehand_workspace(
                     }
                 else:
                     if name in ("bash", "shell"):
-                        out_file = ctx.outputs_dir / f"t{turn_idx:03d}_c{call_idx}.txt"
                         result = _execute_bash(
                             workspace,
                             parsed_args,
                             default_timeout=default_timeout,
                             max_timeout=max_timeout,
                             output_max_chars=output_max_chars,
-                            output_file=out_file,
+                            context=ctx,
+                            output_name=f"t{turn_idx:03d}_c{call_idx}.txt",
                             pristine=pristine,
                             allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
                         )
@@ -717,8 +744,7 @@ def run_freehand_workspace(
                     pending_notes.append(mid_edit["error"])
             ctx.save(items, mark_good=not ctx.edited_pending)
     finally:
-        # Always strip `.freehand/` so editable context files never enter graded diffs.
-        _cleanup_freehand_dir(workspace)
+        shutil.rmtree(context_root, ignore_errors=True)
 
     wall_s = round(time.monotonic() - t_start, 3)
     thinking_parts = [t["reasoning"] for t in turns if t.get("reasoning")]
@@ -1047,7 +1073,6 @@ def run_task(
         else:
             raise ValueError(f"unknown tier {tier}")
 
-        _cleanup_freehand_dir(repo)
         try:
             result = _grade_repo(repo, pristine, meta, baseline, turns, tier, allow_unsandboxed_local_smoke)
         except Exception as exc:

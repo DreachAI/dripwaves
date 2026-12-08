@@ -1,0 +1,20 @@
+[
+  {
+    "bug_id": "proration-rounding", "file": "src/proration.ts", "line_range": [26, 31],
+    "severity": "medium", "category": "rounding", "title": "Proration truncates instead of rounding ties to even",
+    "keywords": ["proration truncates", "banker's rounding", "ties to even", "integer division", "half cent"],
+    "explanation": "Integer division underallocates a fractional through-change charge and misallocates its cent to the after-change portion."
+  },
+  {
+    "bug_id": "over-credit", "file": "src/billing.ts", "line_range": [63, 71],
+    "severity": "high", "category": "accounting", "title": "Credit can make the invoice total negative",
+    "keywords": ["total negative", "negative total", "excess credit", "cap credit", "over credit"],
+    "explanation": "Applying all credit instead of capping at the subtotal makes an excessive credit appear as a negative payable balance and loses the carry-forward amount."
+  },
+  {
+    "bug_id": "zero-quantity", "file": "src/billing.ts", "line_range": [36, 41],
+    "severity": "medium", "category": "arithmetic", "title": "Zero quantity divides by zero in unit price summary",
+    "keywords": ["zero quantity", "divides by zero", "division by zero", "zero seats"],
+    "explanation": "A valid zero-seat, zero-charge line reaches BigInt division by zero rather than producing a zero effective unit price."
+  }
+]

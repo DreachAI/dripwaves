@@ -1,0 +1,127 @@
+{
+  "suite": "bug_hunt",
+  "version": "1.0.0",
+  "requested_count": 15,
+  "tasks": [
+    {
+      "task_id": "bh_01_invoice_proration",
+      "suite_dir": "suites/bh_01_invoice_proration",
+      "tier": "easy",
+      "title": "Billing invoice and proration",
+      "unit_count": 8,
+      "prompt": "Review seat-change billing and line summaries. Round the through-change portion to the nearest cent with ties to even and allocate the remainder to the after-change portion. Apply credit up to the subtotal and carry forward any excess. Zero-seat, zero-charge lines are valid."
+    },
+    {
+      "task_id": "bh_02_money_sign_rounding",
+      "suite_dir": "suites/bh_02_money_sign_rounding",
+      "tier": "easy",
+      "title": "Settlement display, allocation, and holds",
+      "unit_count": 8,
+      "prompt": "Review the settlement module and its existing tests. Settlement displays preserve direction and currency; a rounded share and its remainder must reconcile to the original cents. A hold reserves funds until captured or released."
+    },
+    {
+      "task_id": "bh_03_cursor_pagination_drift",
+      "suite_dir": "suites/bh_03_cursor_pagination_drift",
+      "tier": "easy",
+      "title": "Activity feed pagination",
+      "unit_count": 8,
+      "prompt": "Review the direct and projected feeds. A continuation must delimit the same total order used to display the feed. Limit is an explicit maximum, including when it is zero."
+    },
+    {
+      "task_id": "bh_04_webhook_retry_scheduler",
+      "suite_dir": "suites/bh_04_webhook_retry_scheduler",
+      "tier": "easy",
+      "title": "Scheduled delivery tick and shutdown",
+      "unit_count": 8,
+      "prompt": "Review the batch scheduler with its injected delivery handler. Each tick attempts due rows once, defers retryable replies until the next due date, and makes unsettled claims due at the shutdown time."
+    },
+    {
+      "task_id": "bh_05_clean_invoice_calc",
+      "suite_dir": "suites/bh_05_clean_invoice_calc",
+      "tier": "easy",
+      "title": "Invoice calculation",
+      "unit_count": 8,
+      "prompt": "Review invoice calculation in integer cents. Discounts precede tax; tax rounds per line; credit is applied after tax, with excess carried forward."
+    },
+    {
+      "task_id": "bh_06_receipt_replay_ledger",
+      "suite_dir": "suites/bh_06_receipt_replay_ledger",
+      "tier": "medium",
+      "title": "Command and usage receipt journal",
+      "unit_count": 8,
+      "prompt": "Review the append-only single-book receipt journal. Nonblank request keys identify a replay within one receipt kind. Blank keys mean no replay protection. The usage report must reflect every new charge, and receipts returned to callers are snapshots."
+    },
+    {
+      "task_id": "bh_07_stale_save_cas_race",
+      "suite_dir": "suites/bh_07_stale_save_cas_race",
+      "tier": "medium",
+      "title": "Revisioned publication drafts",
+      "unit_count": 8,
+      "prompt": "Review compare-and-save for publication drafts. Labels are a set. A revision belongs to one successful save, and validation failure must not mutate the draft."
+    },
+    {
+      "task_id": "bh_08_monotonic_token_bucket",
+      "suite_dir": "suites/bh_08_monotonic_token_bucket",
+      "tier": "medium",
+      "title": "Work-lane refill calculator",
+      "unit_count": 8,
+      "prompt": "Review the in-memory work-lane planner. Fractions accumulate within each lane up to its capacity. Cost must be nonnegative. When the clock source rebases backward, the next forward interval should refill from the new timestamp without crediting the rebase itself."
+    },
+    {
+      "task_id": "bh_09_retry_storm_abort",
+      "suite_dir": "suites/bh_09_retry_storm_abort",
+      "tier": "medium",
+      "title": "Retry and cancellation for a delivery batch",
+      "unit_count": 8,
+      "prompt": "Review retries and cancellation in the batch sender. The injected transport uses HTTP status codes; retry only temporary outcomes with the server's requested delay when available. Unsettled rows must become available again when a worker stops."
+    },
+    {
+      "task_id": "bh_10_clean_keyset_ledger",
+      "suite_dir": "suites/bh_10_clean_keyset_ledger",
+      "tier": "medium",
+      "title": "Ledger keyset reader",
+      "unit_count": 8,
+      "prompt": "Review the append-only workspace ledger's read path. The page token encodes a position and the workspace/account scope; totals describe the current page only."
+    },
+    {
+      "task_id": "bh_11_escrow_transfer_ledger",
+      "suite_dir": "suites/bh_11_escrow_transfer_ledger",
+      "tier": "hard",
+      "title": "Escrow terms, settlement, and installments",
+      "unit_count": 12,
+      "prompt": "Review the single-book escrow ledger. Open holds reserve principal and fees; release and capture settle a hold once. Expiry is inclusive. Replays are bound to the original terms. Across multiple refunds, the accumulated returned fee must equal the rounded fee for the accumulated principal."
+    },
+    {
+      "task_id": "bh_12_preference_set_cas",
+      "suite_dir": "suites/bh_12_preference_set_cas",
+      "tier": "hard",
+      "title": "Subscription preference compare-and-swap",
+      "unit_count": 12,
+      "prompt": "Review replacement of cached subscription preferences. Topics are unordered sets and a prepared update must still own the observed version when it commits. Invalid channel/delivery combinations cannot change the published profile."
+    },
+    {
+      "task_id": "bh_13_transactional_outbox",
+      "suite_dir": "suites/bh_13_transactional_outbox",
+      "tier": "hard",
+      "title": "Leased transactional outbox",
+      "unit_count": 12,
+      "prompt": "Review the outbox store and its in-memory delivery worker. Claims expire and can be replaced; only the current claim may settle. Cap retry attempts, release work on shutdown, and preserve each message's delivery identity and stored payload across retries."
+    },
+    {
+      "task_id": "bh_14_incremental_bm25",
+      "suite_dir": "suites/bh_14_incremental_bm25",
+      "tier": "hard",
+      "title": "Incremental catalog BM25",
+      "unit_count": 12,
+      "prompt": "Review the product catalog index. Corpus statistics must reflect live documents only; documents can be deleted and re-indexed. All query terms respect catalog facets, empty queries return no hits, and equal scores sort by ascending document ID."
+    },
+    {
+      "task_id": "bh_15_clean_atomic_transfer",
+      "suite_dir": "suites/bh_15_clean_atomic_transfer",
+      "tier": "hard",
+      "title": "Atomic account transfers",
+      "unit_count": 12,
+      "prompt": "Review workspace-scoped in-memory transfers. Concurrent operations must not deadlock or partially post; repeated requests return the original receipt only for the same transfer payload."
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+[
+  {
+    "bug_id": "forward-signal", "file": "src/worker.ts", "line_range": [48, 50],
+    "severity": "high", "category": "cancellation", "title": "Delivery handler never receives the abort signal",
+    "keywords": ["abort signal", "abortsignal", "forward signal", "in flight cancellation", "handler cancellation"],
+    "explanation": "The worker only checks the signal around delivery and does not forward it to the handler, so the handler cannot stop pending work."
+  },
+  {
+    "bug_id": "status-policy", "file": "src/worker.ts", "line_range": [65, 71],
+    "severity": "high", "category": "retry", "title": "Retry-After is ignored and non-retryable 400s are deferred",
+    "keywords": ["retry-after", "non-retryable", "400s", "permanent failure", "429"],
+    "explanation": "All non-success statuses get a fixed retry time until the attempt limit, disregarding both the 429 delay and the terminal meaning of 400."
+  },
+  {
+    "bug_id": "release-claims", "file": "src/worker.ts", "line_range": [43, 61],
+    "severity": "high", "category": "shutdown", "title": "Shutdown does not release unsettled claims",
+    "keywords": ["release unsettled claims", "claimed rows", "not released", "reset due", "release claims"],
+    "explanation": "An abort exits after claiming without restoring the remaining rows to the schedule with dueAt set to the current time."
+  }
+]

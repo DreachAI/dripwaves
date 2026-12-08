@@ -19,6 +19,15 @@ BASE_URLS = {
     "anthropic": "https://api.anthropic.com/v1",
 }
 
+# List USD per million (input, output) tokens, used when neither the stream nor the caller states a price.
+# Keyed by the model name after any router prefix (`google/gemini-4-neon` -> `gemini-4-neon`).
+MODEL_PRICES = {
+    "gemini-4-neon": (0.50, 3.00),
+    "gemini-4-hydrogen": (0.25, 1.50),
+    "gpt-6.2-sol": (2.00, 8.00),
+    "claude-fable-5-1": (5.00, 25.00),
+}
+
 
 class InfraError(RuntimeError):
     """Transport, rate limit, authentication or provider failure; not a model failure."""
@@ -115,7 +124,10 @@ class Provider:
             raise ValueError("base_url must be an HTTP(S) endpoint without credentials/query/fragment")
         self.enable_thinking, self.max_tokens = enable_thinking, max_tokens
         self.temperature, self.timeout, self.retries, self.backoff_s = temperature, timeout, retries, backoff_s
-        self.prices = input_usd_per_million, output_usd_per_million, cached_usd_per_million
+        listed_input, listed_output = MODEL_PRICES.get(model.rsplit("/", 1)[-1].lower(), (None, None))
+        self.prices = (listed_input if input_usd_per_million is None else input_usd_per_million,
+                       listed_output if output_usd_per_million is None else output_usd_per_million,
+                       cached_usd_per_million)
 
     def complete(self, messages: list[dict], tools: list[dict] | None = None) -> Turn:
         parsed = urlsplit(self.base_url)
@@ -258,8 +270,11 @@ class Provider:
                     turn.completion_tokens = usage["completion_tokens"]
                 if "prompt_tokens_details" in usage:
                     turn.cached_tokens = (usage["prompt_tokens_details"] or {}).get("cached_tokens")
-                if "completion_tokens_details" in usage:
-                    turn.reasoning_tokens = (usage["completion_tokens_details"] or {}).get("reasoning_tokens")
+                # Gemini's OpenAI-compatible endpoint may report thoughts natively instead of OpenAI's details.
+                thoughts = (usage.get("completion_tokens_details") or {}).get(
+                    "reasoning_tokens", usage.get("thoughts_token_count"))
+                if thoughts is not None:
+                    turn.reasoning_tokens = thoughts
                 if "cost" in usage:
                     turn.cost_usd = usage["cost"]
             if emitted and first is None:

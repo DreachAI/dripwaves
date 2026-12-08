@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import stat
+import tempfile
 import threading
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from benchmarks.run_all import (
 )
 from eval.freehand import (
     BASH_TOOL_SPEC,
+    LENGTH_NUDGE,
     MAX_BASH_TIMEOUT_S,
     build_assistant_message,
     build_freehand_cli_command,
@@ -35,7 +37,7 @@ from eval.freehand import (
     run_freehand_cli_workspace,
     run_freehand_workspace,
 )
-from eval.grade import git
+from eval.grade import git, sandboxed
 from eval.providers import InfraError, Provider, Turn
 from eval.runner import run_benchmark
 from store import Store
@@ -107,8 +109,8 @@ def test_freehand_prompt_and_single_bash_tool_spec():
     words = prompt.split()
     assert 140 <= len(words) <= 240, f"expected ~200-word descriptive prompt, got {len(words)} words"
     assert "Tool: bash." in prompt
-    assert ".freehand/transcript.json" in prompt
-    assert ".freehand/history.md" in prompt
+    assert "/tmp/freehand/transcript.json" in prompt
+    assert "/tmp/freehand/history.md" in prompt
 
     anth_prompt = build_system_prompt(provider_name="anthropic")
     assert '"media_type":"image/png"' in anth_prompt
@@ -175,10 +177,10 @@ def test_freehand_interleaved_reasoning_meter_and_sandbox_env(tmp_path, monkeypa
         tool_msg["content"],
     )
 
-    # Secret never leaked into bash subprocess and .freehand cleaned up
+    # Secret never leaked into bash subprocess, and the context never entered the workspace
     assert json.loads(res["tool_trace"][0]["output"].strip()) == {"has_secret": False}
     assert (work / "hello.txt").read_text(encoding="utf-8") == "after\n"
-    assert not (work / ".freehand").exists()
+    assert sorted(path.name for path in work.iterdir()) == ["hello.txt"]
 
     # Anthropic signed thinking blocks preserved via build_assistant_message
     signed_turn = Turn(content="ok", reasoning="thought")
@@ -294,23 +296,25 @@ def test_classic_tier_b_retry_preserves_signed_thinking(tmp_path):
     assert retry_assistant["reasoning_content"] == "Check diff format."
 
 
-def test_freehand_editable_context_pruning_and_cleanup(tmp_path):
+def test_freehand_editable_context_pruning_lives_outside_the_workspace(tmp_path):
     work = tmp_path / "ws_prune"
     work.mkdir()
+    contexts_before = set(Path(tempfile.gettempdir()).glob("freehand-ctx-*"))
 
-    # Turn 1 prints huge marker; Turn 2 edits .freehand/transcript.json to drop the noisy turn 1 output;
-    # Turn 3 verifies the noisy marker is GONE from the LLM request!
+    # Turn 1 prints huge marker; Turn 2 edits the transcript the prompt names (/tmp/freehand/transcript.json in
+    # bubblewrap) to drop the noisy turn 1 output; Turn 3 verifies the noisy marker is GONE from the LLM request!
     noisy = "NOISY_VERBOSE_BLOB_" * 20
-    prune_script = (
-        "python3 -c \"import json; p='.freehand/transcript.json'; d=json.load(open(p)); "
-        "d['items']=[d['items'][0], {'role':'user','content':'[pruned summary: checked workspace]'}]; "
-        "json.dump(d, open(p,'w'))\""
-    )
 
     def responder(payload, idx):
         if idx == 0:
             return 200, [_delta(tool_calls=[_call("bash", {"command": f"echo {noisy}"}, "c1")]), "[DONE]"]
         if idx == 1:
+            path = re.search(r"stored in (\S+/transcript\.json)", payload["messages"][0]["content"])[1]
+            prune_script = (
+                f"python3 -c \"import json; p='{path}'; d=json.load(open(p)); "
+                "d['items']=[d['items'][0], {'role':'user','content':'[pruned summary: checked workspace]'}]; "
+                "json.dump(d, open(p,'w'))\""
+            )
             return 200, [_delta(tool_calls=[_call("bash", {"command": prune_script}, "c2")]), "[DONE]"]
         if idx == 2:
             # Also test invalid timeout + malformed transcript recovery
@@ -322,7 +326,12 @@ def test_freehand_editable_context_pruning_and_cleanup(tmp_path):
         res = run_freehand_workspace(work, "Solve task cleanly", provider, max_turns=6, **SMOKE)
 
     assert res["context_edits"] == 1
-    assert not (work / ".freehand").exists()
+    # Nothing of the context lands in the workspace (workdesk's frozen-tree audit, git status), and the host
+    # context directory is removed when the run ends.
+    assert list(work.iterdir()) == []
+    assert set(Path(tempfile.gettempdir()).glob("freehand-ctx-*")) == contexts_before
+    if sandboxed():
+        assert "/tmp/freehand/transcript.json" in requests[0]["payload"]["messages"][0]["content"]
 
     # Turn 2 saw noisy output; Turn 3 saw pruned summary instead of noisy blob!
     t2_dump = json.dumps(requests[1]["payload"]["messages"])
@@ -334,6 +343,51 @@ def test_freehand_editable_context_pruning_and_cleanup(tmp_path):
     # Invalid timeout returned clean tool error instead of crashing
     assert res["tool_trace"][2]["ok"] is False
     assert "timeout" in res["tool_trace"][2]["output"]
+
+
+def test_freehand_nudges_a_reply_that_spent_its_output_budget_thinking(tmp_path):
+    """Gemini once spent all max_tokens in <think> and returned no text or tool call; FreeHand must not stop there."""
+    work = tmp_path / "ws"
+    work.mkdir()
+    thought_out = [_delta(reasoning_content="long think"), {"choices": [{"delta": {}, "finish_reason": "length"}]},
+                   "[DONE]"]
+
+    def recovers(payload, idx):
+        if idx < 2:
+            return 200, thought_out
+        if idx == 2:
+            return 200, [_delta(tool_calls=[_call("bash", {"command": "echo hi > out.txt"}, "c1")]), "[DONE]"]
+        return 200, _text_frames("Wrote out.txt.")
+
+    with sse_server(recovers) as (url, requests):
+        res = run_freehand_workspace(work, "Write out.txt", Provider("local_vllm", "m", base_url=url), max_turns=6,
+                                     **SMOKE)
+    assert len(requests) == 4 and (work / "out.txt").read_text() == "hi\n"
+    assert [turn.get("length_retry") for turn in res["turns"]] == [1, 2, None, None]
+    retry = requests[2]["payload"]["messages"]
+    # The empty truncated replies are dropped rather than sent back; one nudge follows each.
+    assert [m["role"] for m in retry[1:]] == ["user", "user", "user"]
+    assert retry[-1]["content"] == retry[-2]["content"] == LENGTH_NUDGE
+
+    # Two retries per stall, then the run ends rather than looping on a model that never stops thinking.
+    with sse_server(lambda *_: (200, thought_out)) as (url, requests):
+        run_freehand_workspace(work, "Write out.txt", Provider("local_vllm", "m", base_url=url), max_turns=6, **SMOKE)
+    assert len(requests) == 3
+
+
+def test_gemini_thinking_tokens_and_listed_price_give_real_cost(monkeypatch):
+    monkeypatch.setenv("TEST_GEMINI_KEY", "test-only")
+    usage = [{"prompt_tokens": 1000, "completion_tokens": 2000, "completion_tokens_details": {"reasoning_tokens": 1500}},
+             {"prompt_tokens": 1000, "completion_tokens": 2000, "thoughts_token_count": 1200}]
+    for model, reported, thoughts, cost in (("gemini-4-neon", usage[0], 1500, 0.0065),
+                                            ("google/gemini-4-hydrogen", usage[1], 1200, 0.00325)):
+        with sse_server(lambda *_: (200, _text_frames("ok", usage=reported))) as (url, _):
+            turn = Provider("gemini", model, base_url=url, key_env="TEST_GEMINI_KEY").complete(
+                [{"role": "user", "content": "hi"}])
+        assert (turn.reasoning_tokens, turn.finish_reason) == (thoughts, "stop")
+        assert turn.cost_usd == pytest.approx(cost)
+    # An explicit price still wins over the listed one.
+    assert Provider("gemini", "gemini-4-neon", key_env="TEST_GEMINI_KEY", input_usd_per_million=9).prices[:2] == (9, 3.0)
 
 
 def test_freehand_cli_adapter_flags_and_ndjson_parsing(tmp_path, monkeypatch):
@@ -446,9 +500,13 @@ def test_list_suites_live_and_graceful_without_oss(tmp_path, capsys):
     assert discovered["rust_to_ts"]["count"] == 15
     assert discovered["visual"]["count"] == 10
     assert discovered["behavioral"]["count"] == 55
+    assert discovered["refactor_clean"]["count"] == 20
+    assert discovered["bug_hunt"]["count"] == 15
     if "oss_benchmarks" in discovered:
         assert discovered["oss_benchmarks"]["count"] == 249
-        assert sum(s["count"] for s in discovered.values()) == 389
+        assert list(discovered) == ["workdesk", "perf", "rust_to_ts", "visual", "behavioral", "oss_benchmarks",
+                                    "refactor_clean", "bug_hunt"]
+        assert sum(s["count"] for s in discovered.values()) == 424
 
     table = format_suites_table(discovered)
     assert "workdesk" in table and "TOTAL" in table
@@ -627,3 +685,84 @@ def test_end_to_end_multisuite_run_to_compare_html_and_md(tmp_path):
     assert "https://" not in html_doc and "http://" not in html_doc
     assert 'class="perf-bars"' in html_doc and "FASTEST" in html_doc
     assert "Writing solution.ts" in html_doc
+
+
+def test_freeze_all_424_tasks_with_refactor_clean_and_bug_hunt_fingerprints(tmp_path):
+    report = freeze_benchmarks(tmp_path / "bench_v1.sqlite")
+    expected = {"workdesk": 45, "perf": 15, "rust_to_ts": 15, "visual": 10, "behavioral": 55,
+                "oss_benchmarks": 249, "refactor_clean": 20, "bug_hunt": 15}
+    if not (BENCHMARKS_DIR / "oss_benchmarks" / "manifest.json").is_file():
+        expected.pop("oss_benchmarks")
+    assert report["ingested_by_suite"] == expected
+    assert report["total_frozen_tasks"] == sum(expected.values())
+
+    # Real gold fingerprints: the base -> gold refactor and the src -> gold_fix repair, as candidate src/ paths.
+    for suite, tid, path in (("refactor_clean", "rc_01_invoice_fee_slop", "src/index.ts"),
+                             ("bug_hunt", "bh_01_invoice_proration", "src/proration.ts")):
+        task = next(t for t in discover_suites()[suite]["tasks"] if t["task_id"] == tid)
+        *_, diff, files, meta = _task_freeze_payload(suite, task, BENCHMARKS_DIR)
+        assert f"+++ b/{path}" in diff and path in files and meta["suite"] == suite
+    assert "src/strategies.ts" not in _task_freeze_payload(
+        "refactor_clean", next(t for t in discover_suites()["refactor_clean"]["tasks"]
+                               if t["task_id"] == "rc_01_invoice_fee_slop"), BENCHMARKS_DIR)[8]
+
+
+def test_run_refactor_clean_and_bug_hunt_fix_and_review_end_to_end(tmp_path):
+    """A gold-writing model passes refactor_clean, bug_hunt (fix) and bug_hunt:review through their own runners,
+    and never sees gold/, hidden tests or bugs.json in its workspace."""
+    suites = {name: info["tasks"] for name, info in discover_suites().items()}
+    rc_task = next(t for t in suites["refactor_clean"] if t["task_id"] == "rc_01_invoice_fee_slop")
+    bh_task = next(t for t in suites["bug_hunt"] if t["task_id"] == "bh_01_invoice_proration")
+    rc_dir = BENCHMARKS_DIR / "refactor_clean" / "suites" / rc_task["task_id"]
+    bh_dir = BENCHMARKS_DIR / "bug_hunt" / bh_task["suite_dir"]
+    gold = {
+        rc_task["prompt"]: {f"src/{p.name}": p.read_text() for p in (rc_dir / "gold" / "src").glob("*.ts")},
+        bh_task["prompt"]: {f"src/{p.name}": p.read_text() for p in (bh_dir / "gold_fix").glob("*.ts")},
+    }
+    bugs = json.loads((bh_dir / "bugs.json").read_text())
+
+    def responder(payload, _):
+        msgs = payload["messages"]
+        task_prompt = next(prompt for prompt in gold if msgs[1]["content"].startswith(prompt))
+        if msgs[-1]["role"] == "tool":
+            if "Review this pull request" in msgs[1]["content"]:
+                return 200, _text_frames(json.dumps({"decision": "REQUEST_CHANGES", "findings": bugs}))
+            return 200, _text_frames("Done.")
+        if "Review this pull request" in msgs[1]["content"]:
+            script = "pass"
+        else:
+            script = (f"import pathlib, shutil; shutil.rmtree('src')\n"
+                      f"for path, text in {gold[task_prompt]!r}.items():\n"
+                      f"    pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True); pathlib.Path(path).write_text(text)")
+        command = f"ls -aR . && python3 -c {shlex.quote(script)}"
+        return 200, [_delta(tool_calls=[_call("bash", {"command": command}, "w1")]), "[DONE]"]
+
+    with sse_server(responder) as (url, _):
+        provider = Provider("local_vllm", "gold", base_url=url)
+        fix = run_suites(provider, out_dir=tmp_path / "fix", suites_arg="refactor_clean,bug_hunt",
+                         limit_per_suite=1, concurrency=2, max_turns=3, **SMOKE)
+        review = run_suites(provider, out_dir=tmp_path / "review", suites_arg="bug_hunt:review",
+                            limit_per_suite=1, concurrency=1, max_turns=3, **SMOKE)
+        with pytest.raises(ValueError, match="selected twice"):
+            run_suites(provider, out_dir=tmp_path / "both", suites_arg="bug_hunt,bug_hunt:review", **SMOKE)
+
+    assert fix["summary"]["by_suite"]["refactor_clean"]["passed"] == 1
+    assert fix["summary"]["by_suite"]["bug_hunt"]["passed"] == 1
+    assert review["summary"]["passed"] == 1
+    rows = {(row["suite"], row["category"]): row for path in (fix, review)
+            for row in json.loads(Path(path["results_path"]).read_text())["results"]}
+    refactor = rows["refactor_clean", "refactor_clean"]
+    assert refactor["refactor"]["public_ok"] and refactor["refactor"]["hidden_ok"] and refactor["refactor"]["tsc_ok"]
+    assert refactor["refactor"]["clean_loc"] <= refactor["refactor"]["max_clean_loc"] < refactor["refactor"]["base_loc"]
+    assert refactor["refactor"]["loc_reduction_pct"] > 35 and "--- a/src/strategies.ts" in refactor["diff"]
+    fixed = rows["bug_hunt", "fix"]
+    assert fixed["grader_output"]["hidden_passed"] is True and fixed["clean"] and fixed["diff"]
+    reviewed = rows["bug_hunt", "review"]
+    assert reviewed["grader_output"]["recall"] == 1.0 and reviewed["grader_output"]["false_positives"] == 0
+    assert reviewed["diff"] == ""
+
+    for row in rows.values():
+        listing = row["tool_trace"][0]["output"]
+        assert "src" in listing and "tsconfig.json" in listing
+        for hidden in ("gold", "hidden.test.mjs", "hidden_repro.test.mjs", "bugs.json", "gold_fix", ".freehand"):
+            assert hidden not in listing.split(), (row["task_id"], hidden)

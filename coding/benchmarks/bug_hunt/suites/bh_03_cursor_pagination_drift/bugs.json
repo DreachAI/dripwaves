@@ -1,0 +1,23 @@
+[
+  {
+    "bug_id": "timestamp-tie",
+    "file": "src/feed.ts",
+    "line_range": [53, 59],
+    "related_locations": [{"file": "src/position.ts", "line_range": [46, 48]}],
+    "severity": "high",
+    "category": "pagination",
+    "title": "Equal timestamps drop rows between pages",
+    "keywords": ["equal timestamps", "duplicate timestamps", "timestamp ties", "tie-breaker", "same timestamp"],
+    "explanation": "Sorting ignores the row id and the cursor filter excludes all rows at the boundary timestamp, so remaining rows at that timestamp never appear."
+  },
+  {
+    "bug_id": "zero-limit",
+    "file": "src/feed.ts",
+    "line_range": [60, 60],
+    "severity": "medium",
+    "category": "pagination",
+    "title": "Zero limit returns all matching rows",
+    "keywords": ["zero limit", "limit=0", "falsy limit", "empty page"],
+    "explanation": "The ternary treats zero as the unbounded case instead of selecting an empty page."
+  }
+]

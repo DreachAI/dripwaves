@@ -1,0 +1,21 @@
+{
+  "name": "@workdesk/alerts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contract": "./contract.ts",
+    "./routes": "./routes.ts",
+    "./ops/*": "./ops/*.ts"
+  },
+  "scripts": {
+    "test": "vitest run --config ../vitest.config.ts --project alerts"
+  },
+  "dependencies": {
+    "@workdesk/base": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "vitest": "5.1.2"
+  }
+}

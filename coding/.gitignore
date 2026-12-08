@@ -1,0 +1,25 @@
+# Python / Node / Data / Weights
+__pycache__/
+*.pyc
+.venv/
+.uv/
+node_modules/
+.DS_Store
+
+# Raw corpora, shards, checkpoints, logs (keep out of Git)
+data/raw/
+data/shards/
+data/processed/
+checkpoints/
+runs/
+*.jsonl
+*.parquet
+*.safetensors
+*.pt
+*.gguf
+*.bin
+*.env
+.env*
+*.sqlite*
+data/store/
+.pytest_cache/

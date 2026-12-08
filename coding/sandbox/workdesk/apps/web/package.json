@@ -1,0 +1,16 @@
+{
+  "name": "@workdesk/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --config ../../vitest.config.ts --project web"
+  },
+  "dependencies": {
+    "@workdesk/base": "workspace:*",
+    "@workdesk/wiring": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "printWidth": 120,
+  "sortImports": {
+    "newlinesBetween": false,
+    "internalPattern": ["@workdesk/"],
+    "customGroups": [{ "groupName": "base", "elementNamePattern": ["@workdesk/base", "@workdesk/base/**"] }],
+    "groups": ["builtin", "external", "base", "internal", ["parent", "sibling", "index"], "unknown"],
+    "ignoreCase": false
+  }
+}

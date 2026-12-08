@@ -1,0 +1,13 @@
+{
+  "name": "@workdesk/style",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --config ../vitest.config.ts --project style"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@typescript/typescript6": "6.0.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,9 @@
+packages:
+  - base
+  - alerts
+  - orders
+  - dispatch
+  - billing
+  - wiring
+  - style
+  - apps/*

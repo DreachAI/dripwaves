@@ -9,11 +9,12 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from pathlib import Path
 
 from .grade import Snapshot, command, diagnostics, git, grade, process_env, shell_facts, working_diff
-from .providers import InfraError, Provider
+from .providers import InfraError, ModelLimitError, Provider
 
 
 SYSTEM = (
@@ -52,7 +53,7 @@ def safe_path(repo: Path, name: str) -> Path:
 
 
 @contextmanager
-def isolated_repo(source: str | Path, base_sha: str):
+def isolated_repo(source: str | Path, base_sha: str, *, timeout: float = 120):
     source = Path(source).resolve()
     try:
         archive = subprocess.run(["git", "archive", base_sha], cwd=source, capture_output=True, check=True,
@@ -65,7 +66,8 @@ def isolated_repo(source: str | Path, base_sha: str):
             pristine, repo = root / "base", root / "work"
             pristine.mkdir()
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                tar.extractall(pristine, filter="data")
+                tar.extractall(pristine, members=(m for m in tar if "node_modules" not in Path(m.name).parts),
+                               filter="data")
             shutil.copytree(pristine, repo, symlinks=True)
             # An archive carries no .git. Reinitialize only an ephemeral task repository.
             git(repo, "init", "-q")
@@ -73,6 +75,7 @@ def isolated_repo(source: str | Path, base_sha: str):
             git(repo, "-c", "user.name=DripSquirtle", "-c", "user.email=eval@invalid",
                 "-c", "commit.gpgsign=false", "commit", "-qm", "Task base", "--allow-empty")
             snapshot = Snapshot(pristine, repo)
+            snapshot.prepare_dependencies(repo, timeout)
         except Exception as exc:
             raise InfraError(f"baseline repository setup: {exc}") from exc
         yield repo, snapshot
@@ -84,7 +87,7 @@ def _files(repo: Path, pattern: str = "**/*") -> list[Path]:
     paths = []
     for path in sorted(repo.glob(pattern)):
         relative = path.relative_to(repo)
-        if ".git" in relative.parts:
+        if ".git" in relative.parts or "node_modules" in relative.parts:
             continue
         # Reject, rather than silently follow, symlinks outside the workdir.
         safe_path(repo, str(relative))
@@ -168,16 +171,22 @@ def _grade(repo: Path, pristine: Snapshot, meta: dict, baseline: dict, turns: li
     )
 
 
-def run_task(task: dict, provider: Provider, *, max_turns: int = 20,
-             allow_unsandboxed_local_smoke: bool = False) -> dict:
+def run_task(task: dict, provider: Provider, *, allow_unsandboxed_local_smoke: bool = False) -> dict:
     meta, tier = task["metadata"], task["tier"]
     if "test_command" not in meta:
         raise ValueError("task metadata requires a trusted test_command")
     turns = []
-    with isolated_repo(meta["repo_path"], task["base_sha"]) as (repo, pristine):
+    with isolated_repo(meta["repo_path"], task["base_sha"], timeout=meta.get("timeout", 120)) as (repo, pristine):
         def complete(messages, tools=None):
             try:
-                return provider.complete(messages, tools)
+                response = provider.complete(messages, tools)
+                turn = {**response.to_dict(), "tools": []}
+                turns.append(turn)
+                if response.finish_reason in ("length", "max_tokens", "model_context_window_exceeded"):
+                    raise ModelLimitError("provider generation limit reached")
+                return response, turn
+            except CancelledError:
+                raise
             except Exception as exc:
                 exc.turns, exc.diff = turns, working_diff(repo, pristine)
                 raise
@@ -190,10 +199,8 @@ def run_task(task: dict, provider: Provider, *, max_turns: int = 20,
             raise InfraError(f"baseline setup: {exc}") from exc
         if tier == "A":
             messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": task["prompt"]}]
-            for _ in range(max_turns):
-                response = complete(messages, TOOLS)
-                turn = {**response.to_dict(), "tools": []}
-                turns.append(turn)
+            while True:
+                response, turn = complete(messages, TOOLS)
                 messages.append({"role": "assistant", "content": response.content, "tool_calls": response.tool_calls})
                 if not response.tool_calls:
                     break
@@ -221,9 +228,7 @@ def run_task(task: dict, provider: Provider, *, max_turns: int = 20,
                 {"role": "user", "content": task["prompt"] + "\n\nRepository:\n" + packed},
             ]
             for attempt in range(2):
-                response = complete(messages)
-                turn = {**response.to_dict(), "tools": []}
-                turns.append(turn)
+                response, turn = complete(messages)
                 try:
                     apply_response(repo, response.content)
                     turn["patch_applied"] = True

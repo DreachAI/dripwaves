@@ -75,16 +75,44 @@ describe("checkSource", () => {
       "every fetch passes { signal }",
       NET,
     ]);
-    expect(rules("orders/contract.ts", 'await globalThis.fetch("https://x", { signal });\n')).toEqual([NET]);
+    expect(rules("orders/contract.ts", 'await globalThis.fetch("https://x", { signal });\n')).toEqual([NET, NET]);
     expect(rules("orders/contract.ts", "const f = window.fetch;\n")).toEqual([
       NET,
       "fetch is called directly, never aliased",
+      NET,
     ]);
-    expect(rules("orders/contract.ts", 'const h = await import("node:https");\n')).toEqual([NET]);
+    for (const expr of [
+      "const f = fetch",
+      "Reflect.apply(fetch, receiver, args)",
+      "fetch.call(receiver, url)",
+      "fetch.apply(receiver, args)",
+      "fetch.bind(receiver)",
+    ]) {
+      expect(rules("orders/contract.ts", `${expr};`)).toEqual([NET, "fetch is called directly, never aliased"]);
+    }
+    for (const expr of [
+      "(globalThis).fetch(url, { signal })",
+      'globalThis["fetch"](url, { signal })',
+      "const g = globalThis; g.fetch(url, { signal })",
+      'const g = globalThis; g["fetch"](url, { signal })',
+    ]) {
+      expect(rules("orders/contract.ts", `${expr};`)).toEqual([NET, NET]);
+    }
+    for (const global of ["globalThis", "window", "self"]) {
+      expect(rules("orders/contract.ts", `Reflect.get(${global}, "fetch");`)).toEqual([NET]);
+    }
+    expect(rules("orders/contract.ts", "const g = global.globalThis;")).toEqual([NET]);
+    for (const name of ["node:http", "http", "https", "http2", "net", "tls", "dgram", "undici"]) {
+      const specifier = JSON.stringify(name);
+      expect(rules("orders/contract.ts", `import ${specifier};\n`)).toEqual([NET]);
+      expect(rules("orders/contract.ts", `const h = await import(${specifier});\n`)).toEqual([NET]);
+    }
+    expect(rules("orders/contract.ts", "const h = await import(`undici`);\n")).toEqual([NET]);
     expect(rules("orders/contract.ts", "const h = await import(name);\n")).toEqual([
       "an import names its module as a literal",
     ]);
     expect(rules("orders/contract.ts", 'import { request } from "@workdesk/base/lane";\n')).toEqual([NET]);
+    expect(rules("base/execute.ts", 'import { request } from "./lane.ts";\n')).toEqual([NET]);
     expect(rules("orders/contract.ts", 'eval("1");\nconst f = new Function("return 1");\n')).toEqual([
       "no eval or new Function",
       "no eval or new Function",
@@ -188,6 +216,46 @@ describe("checkSource", () => {
     expect(rules("orders/ops/open.ts", "export const a = 1;\nexport const b = 2;\n")).toEqual([
       "an operation file has one export",
     ]);
+  });
+
+  test("lanes reach only lane helpers and their own contract", () => {
+    const lane = "export function call(plan: P, signal: AbortSignal) {}";
+    const onlyLane = "a lane imports only lane helpers and its own contract";
+    for (const specifier of [
+      "@workdesk/base/execute",
+      "@workdesk/base/loop",
+      "@workdesk/base/op",
+      "@workdesk/base/pool",
+      "@workdesk/base/testkit/world",
+      "@workdesk/alerts/ops/notify",
+      "../ops/notify.ts",
+      "../store/activity.ts",
+      "@workdesk/dispatch/contract",
+      "../../base/pool.ts",
+      "../../base/pool.js",
+      "../lanes/../../base/pool",
+      "@electric-sql/pglite",
+      "pg",
+      "postgres",
+    ]) {
+      expect(rules("alerts/lanes/notice.ts", `import "${specifier}";\n${lane}`)).toEqual([onlyLane]);
+      expect(rules("alerts/lanes/notice.ts", `const pool = await import("${specifier}");\n${lane}`)).toEqual([
+        onlyLane,
+      ]);
+    }
+    expect(rules("alerts/lanes/notice.ts", `import pg = require("pg");\n${lane}`)).toEqual([onlyLane]);
+    expect(rules("alerts/lanes/notice.ts", `const pg = require("pg");\n${lane}`)).toEqual([onlyLane]);
+    for (const specifier of [
+      "@workdesk/base/lane",
+      "@workdesk/base/routes",
+      "@workdesk/base/contract",
+      "@workdesk/base/id",
+      "@workdesk/base/refusals",
+      "@workdesk/alerts/contract",
+      "../contract.ts",
+    ]) {
+      expect(rules("alerts/lanes/notice.ts", `import "${specifier}";\n${lane}`)).toEqual([]);
+    }
   });
 
   test("finds the same function written twice, as a declaration or an arrow", () => {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
+import { WORKER_HANDLE } from "../contract.ts";
 import type { Op } from "../op.ts";
 import { Claim, Settlement } from "../routes.ts";
 import { world } from "../testkit/world.ts";
@@ -57,6 +58,61 @@ describe("the door", () => {
     });
     expect(seen).toEqual([{ n: 0 }]);
     expect(await w.rows<{ n: number }>`select count(*)::int as n from order_item`).toEqual([{ n: 1 }]);
+  });
+
+  test("replays only for the same operation and caller in its workspace", async () => {
+    const actorA = w.who(w.acme, "owner");
+    const actorB = w.who(w.acme, "viewer");
+    const system = { kind: "worker", workspaceId: w.acme.id, handle: WORKER_HANDLE } as const;
+    const key = "request-1";
+    expect(await Promise.all([w.press(ping, {}, actorA, key), w.press(ping, {}, actorA, key)])).toEqual([
+      { status: "pinged" },
+      { status: "pinged", replay: true },
+    ]);
+    expect(await w.press({ ...ping, name: "base.other" }, {}, actorA, key)).toMatchObject({ reason: "conflict" });
+    for (const caller of [actorB, system]) {
+      expect(await w.press(ping, {}, caller, key)).toMatchObject({ status: "refused", reason: "conflict" });
+    }
+    expect(await w.press(ping, {}, w.who(w.other, "owner"), key)).toEqual({ status: "pinged" });
+    expect(await w.press(ping, {}, actorA, key)).toEqual({ status: "pinged", replay: true });
+
+    const systemKey = "system-first";
+    const [won, lost] = await Promise.all([w.press(ping, {}, system, systemKey), w.press(ping, {}, actorA, systemKey)]);
+    expect(won).toEqual({ status: "pinged" });
+    expect(lost).toMatchObject({ status: "refused", reason: "conflict" });
+    expect(await w.press(ping, {}, system, systemKey)).toEqual({ status: "pinged", replay: true });
+    expect(
+      await w.rows`
+      select request_key, data->>'actor' as actor from receipt
+      where workspace_id = ${w.acme.id}::uuid and kind = 'command' order by request_key`,
+    ).toEqual([
+      { request_key: key, actor: w.acme.accounts.owner },
+      { request_key: systemKey, actor: "system" },
+    ]);
+  });
+
+  test("a receipt collision after the write checks the actor again and rolls back", async () => {
+    const key = "late-collision";
+    const collides: typeof ping = {
+      ...ping,
+      async write(db, verdict) {
+        const winner = { op: ping.name, actor: "system", plan: { status: "systemonly" } };
+        await db.tx`
+          insert into receipt (id, workspace_id, kind, request_key, data, updated_at)
+          values (uuidv7(), ${db.workspaceId}::uuid, 'command', ${key}::text,
+            ${JSON.stringify(winner)}::jsonb, ${db.now}::timestamptz)`;
+        return verdict;
+      },
+    };
+    expect(await w.press(collides, {}, w.who(w.acme, "owner"), key)).toMatchObject({
+      status: "refused",
+      reason: "conflict",
+    });
+    expect(
+      await w.rows`
+      select id from receipt where workspace_id = ${w.acme.id}::uuid
+        and kind = 'command' and request_key = ${key}::text`,
+    ).toEqual([]);
   });
 
   test("admits a member, refuses a suspended workspace and an unknown one", async () => {

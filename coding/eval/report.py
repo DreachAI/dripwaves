@@ -24,6 +24,7 @@ def summarize(records: list[dict], *, k: int) -> dict:
     for at in sorted({1, k}):
         eligible = []
         for rows in groups.values():
+            # Model limit failures are terminal samples; only infrastructure faults lack a score.
             completed = [row for row in rows if row["status"] in ("pass", "fail")]
             if len(completed) >= at:
                 eligible.append({

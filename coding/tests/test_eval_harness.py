@@ -3,15 +3,17 @@ import http.server
 import json
 import os
 import shlex
+import shutil
 import threading
 import time
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from eval.agent import apply_response, execute_tool, isolated_repo, run_task, safe_path
 from eval.grade import command, drip_checks, facts_first_tool_discipline, git, grade, process_env, shell_facts
-from eval.providers import InfraError, Provider, _anthropic_messages
+from eval.providers import InfraError, ModelLimitError, Provider, _anthropic_messages
 from eval.report import pass_at_k
 from eval.runner import LimitedProvider, run_benchmark
 from store import Store
@@ -34,9 +36,13 @@ def sse_server(responder):
                 index = len(requests) - 1
             status, frames = responder(payload, index)
             self.send_response(status)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", "text/event-stream" if status == 200 else "application/json")
             self.send_header("Connection", "close")
             self.end_headers()
+            if status != 200:
+                if frames:
+                    self.wfile.write(json.dumps(frames[0]).encode())
+                return
             for frame in frames:
                 data = frame if isinstance(frame, str) else json.dumps(frame)
                 self.wfile.write(("data: " + data + "\r\n\r\n").encode())
@@ -298,6 +304,7 @@ def test_tier_a_multiturn_tools_and_verification(repo):
         call("grep", {"pattern": "function", "glob": "*.ts"}, "a"),
         call("read", {"path": "caller.ts"}, "b"),
         call("glob", {"pattern": "*.ts"}, "c"),
+        *(call("read", {"path": "math.ts"}, f"read_{i}") for i in range(20)),
         call("edit", {"path": "math.ts", "old": "a - b", "new": "a + b"}, "d"),
         call("shell", {"command": "tsc --noEmit --pretty false"}, "e"),
     ]
@@ -308,9 +315,36 @@ def test_tier_a_multiturn_tools_and_verification(repo):
         result = run_task(task(repo, "A"), Provider("local_vllm", "qwen4", base_url=url), **SMOKE)
     assert result["resolved"] and result["clean"]
     assert result["facts_first_tool_discipline"]["passed"]
-    assert len(result["turns"]) == 6 and result["turns"][0]["reasoning"] == "step 0"
+    assert len(result["turns"]) == len(script) + 1 and result["turns"][0]["reasoning"] == "step 0"
     assert all(turn["tools"][0]["ok"] for turn in result["turns"][:-1])
     assert requests[1]["payload"]["messages"][-1]["role"] == "tool"
+    assert 16_384 <= requests[0]["payload"]["max_tokens"] <= 32_768
+
+
+def test_workdesk_grades_with_frozen_dependencies_without_model_artifacts(tmp_path):
+    source = Path(__file__).resolve().parents[1] / "sandbox" / "workdesk"
+    repo = tmp_path / "workdesk"
+    shutil.copytree(source, repo, ignore=shutil.ignore_patterns("node_modules", "*.tsbuildinfo"))
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "commit.gpgsign=false",
+        "commit", "-qm", "Workdesk fixture")
+    original = task(repo, "A")
+    tsc = ["pnpm", "exec", "tsc", "--noEmit", "-p", "tsconfig.json"]
+    original["metadata"].update(
+        tsc_command=tsc,
+        test_command="test ! -e base/node_modules/generated && pnpm check && pnpm test",
+    )
+    shell = " ".join(tsc) + " && touch base/node_modules/generated && rm node_modules/.bin/vitest"
+    def reply(_, index):
+        return 200, ([delta(tool_calls=[call("shell", {"command": shell})]), "[DONE]"]
+                     if index == 0 else text_frames("Done."))
+    with sse_server(reply) as (url, _):
+        result = run_task(original, Provider("local_vllm", "model", base_url=url), **SMOKE)
+    assert result["turns"][0]["tools"][0]["ok"]
+    assert result["baseline_tsc"]["returncode"] == result["tsc"]["returncode"] == 0
+    assert result["tests"]["returncode"] == 0, result["tests"]["output"]
+    assert result["clean"] and result["diff"] == ""
 
 
 def test_failed_exploration_command_does_not_override_clean_verified_fix(repo):
@@ -355,6 +389,64 @@ def test_exact_pass_at_k_math():
     for values in ((0, 0, 1), (2, 3, 1), (2, 1, 3)):
         with pytest.raises(ValueError):
             pass_at_k(*values)
+
+
+@pytest.mark.parametrize(("status", "error"), [
+    (400, {"error": {"type": "invalid_request_error", "message": "prompt is too long: 200001 tokens > 200000 maximum"}}),
+    (400, {"object": "error", "type": "BadRequestError", "message": "This model's maximum context length is 32768 tokens."}),
+    (400, [{"error": {"message": "Input token count (200001) exceeds the maximum number of tokens allowed (200000)."}}]),
+    (413, {"type": "error", "error": {"type": "request_too_large", "message": "raw upstream details"}}),
+    (200, {"object": "error", "message": "The input is longer than the maximum model length."}),
+    (200, {"error": {"code": "context_length_exceeded", "message": "raw upstream details"}}),
+])
+def test_context_rejection_known_error_shapes_do_not_echo_upstream(status, error):
+    frames = [delta(content="partial"), error, "[DONE]"] if status == 200 else [error]
+    with sse_server(lambda *_: (status, frames)) as (url, requests):
+        with pytest.raises(ModelLimitError, match="^provider context limit reached$"):
+            Provider("local_vllm", "model", base_url=url).complete([])
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(("status", "frames", "message"), [
+    (413, [[]], "provider HTTP 413"),
+    (200, [{"error": {"code": "invalid_parameter", "message": "raw upstream details"}}], "provider SSE error"),
+])
+def test_unrelated_provider_errors_stay_infra(status, frames, message):
+    with sse_server(lambda *_: (status, frames)) as (url, _):
+        with pytest.raises(InfraError, match=f"^{message}$"):
+            Provider("local_vllm", "model", base_url=url).complete([])
+
+
+def test_context_rejection_counts_against_scores_but_other_http_400_does_not(repo, tmp_path):
+    store = Store(tmp_path / "ledger.sqlite")
+    register_task(store, task(repo))
+    def reply(_, index):
+        if index == 0:
+            return 200, text_frames(PATCH)
+        code = "context_length_exceeded" if index == 1 else "invalid_parameter"
+        return 400, [{"error": {"code": code, "message": "raw upstream details"}}]
+    with sse_server(reply) as (url, requests):
+        summary = run_benchmark(store, Provider("local_vllm", "model", base_url=url), run_id="context",
+                                freeze_id=store.freeze()["freeze_id"], concurrency=1, k=3,
+                                output_dir=tmp_path / "runs", **SMOKE)
+    assert len(requests) == 3
+    assert summary["pass@1"] == summary["clean@1"] == 0.5
+    assert summary["infra_errors"] == 1 and summary["pass@3"] is None
+    assert [row["status"] for row in store.results("context")] == ["pass", "fail", "infra_error"]
+
+
+def test_output_limit_stops_before_running_truncated_tools(repo):
+    response = [delta(tool_calls=[call("edit", {"path": "math.ts", "old": "a - b", "new": "a + b"})]),
+                {"choices": [{"finish_reason": "length"}]}, "[DONE]"]
+    store = Store(repo.parent / "ledger.sqlite")
+    register_task(store, task(repo, "A"))
+    with sse_server(lambda *_: (200, response)) as (url, requests):
+        summary = run_benchmark(store, Provider("local_vllm", "model", base_url=url), run_id="output",
+                                freeze_id=store.freeze()["freeze_id"], output_dir=repo.parent / "runs", **SMOKE)
+    assert len(requests) == 1 and summary["infra_errors"] == 0 and summary["pass@1"] == 0
+    row = store.results("output")[0]
+    trace = store.load_trace(row["shard_id"], row["shard_row"])
+    assert trace["diff"] == "" and trace["turns"][0]["finish_reason"] == "length"
 
 
 def test_runner_end_to_end_resume_retries_infra_and_writes_reports(repo, tmp_path):
@@ -407,12 +499,22 @@ def test_provider_semaphore_bounds_inflight():
             time.sleep(0.01)
             with self.lock:
                 self.active -= 1
-    from concurrent.futures import ThreadPoolExecutor
     provider = CountingProvider()
     limited = LimitedProvider(provider, 3)
     with ThreadPoolExecutor(max_workers=32) as pool:
         list(pool.map(lambda _: limited.complete(), range(64)))
     assert provider.peak == 3
+    limited.cancelled.set()
+    with pytest.raises(CancelledError):
+        limited.complete()
+
+
+def test_cancelled_task_skips_diff_capture(repo):
+    limited = LimitedProvider(Provider("local_vllm", "model"), 1)
+    limited.cancelled.set()
+    with pytest.raises(CancelledError) as cancelled:
+        run_task(task(repo), limited, **SMOKE)
+    assert not hasattr(cancelled.value, "diff")
 
 
 def register_task(store, original, name="addition"):
@@ -480,18 +582,39 @@ def test_grading_tree_cannot_import_files_outside_audited_diff(repo, hidden_dir)
 
 
 def test_all_protected_file_families_restored_unless_authorized(repo):
-    paths = ["tsconfig.build.json", "package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
+    paths = ["vitest.config.local.ts", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
              "vite.config.ts", ".oxlintrc.json", "style/audit-rules.ts", "setupTests.ts", "test-setup.ts",
-             "tests/setup.ts"]
+             "tests/setup.ts", "vitest.workspace.ts", ".knip.json", ".oxlintignore", ".oxfmtignore",
+             ".prettierignore", ".eslintignore", ".eslintrc.cjs", ".prettierrc.toml", "biome.jsonc",
+             "pnpm-workspace.yml", "jsconfig.app.json"]
+    restored = ["base/testkit/world.ts", "style/check.mjs", "style/modules.json", "knip.json", ".oxfmtrc.json",
+                "pnpm-workspace.yaml", ".npmrc"]
+    restored += [prefix + name for prefix in ("", "packages/app/") for name in
+                 ("package.json", "vitest.config.ts", "tsconfig.build.json")]
+    restored.append("packages/app/pnpm-lock.yaml")
+    (repo / ".gitignore").write_text("vitest.config.local.ts\n")
+    for name in restored:
+        target = repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("pristine\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "commit.gpgsign=false",
+        "commit", "-qm", "Protected fixtures")
     with isolated_repo(repo, task(repo)["base_sha"]) as (work, pristine):
-        for name in paths:
+        for name in paths + restored:
             target = work / name
-            target.parent.mkdir(exist_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("tampered\n")
+        (work / "style/modules.json").unlink()
+        (work / "knip.json").unlink()
+        (work / "knip.json").mkdir()
+        (work / "knip.json/child").write_text("not submitted\n")
         verifier = " && ".join(f"test ! -e {shlex.quote(name)}" for name in paths if name != "vite.config.ts")
-        verifier += " && grep -qx tampered vite.config.ts"
+        verifier += " && grep -qx tampered vite.config.ts && " + " && ".join(
+            f"grep -qx pristine {shlex.quote(name)}" for name in restored)
         result = grade(work, pristine=pristine, baseline_tsc={"returncode": 0, "timeout": False, "output": ""},
                        tsc_command=["true"], test_command=verifier, authorized_protected_paths=("vite.config.ts",), **SMOKE)
+        assert set(result["protected_paths"]) == set(paths + restored) - {"vite.config.ts"}
         assert "protected_file_tampering" in result["hard_flags"]
         assert result["tests"]["returncode"] == 0
 
@@ -627,11 +750,31 @@ def test_protected_restoration_replaces_escaping_ancestor_without_touching_targe
         assert sentinel.read_text() == "private untouched"
 
 
+def test_grading_omits_submitted_symlinks_and_dependencies(repo, tmp_path):
+    sentinel = tmp_path / "outside.ts"
+    sentinel.write_text("private untouched")
+    with isolated_repo(repo, task(repo)["base_sha"]) as (work, pristine):
+        (work / "alias.ts").symlink_to(sentinel)
+        (work / "tsconfig.json").unlink()
+        (work / "tsconfig.json").symlink_to(sentinel)
+        (work / "packages/app/node_modules").mkdir(parents=True)
+        (work / "packages/app/node_modules/poison.js").write_text("agent dependency")
+        verifier = ("test ! -L alias.ts && test ! -L tsconfig.json && grep -q compilerOptions tsconfig.json"
+                    " && test ! -e packages/app/node_modules")
+        result = grade(work, pristine=pristine, baseline_tsc={"returncode": 0, "timeout": False, "output": ""},
+                       tsc_command=["true"], test_command=verifier, **SMOKE)
+        assert result["protected_paths"] == ["tsconfig.json"]
+        assert "protected_file_tampering" in result["hard_flags"]
+        assert result["tests"]["returncode"] == 0
+        assert "alias.ts" not in result["diff"] and "node_modules" not in result["diff"]
+        assert str(sentinel) not in result["diff"] and sentinel.read_text() == "private untouched"
+
+
 def test_bubblewrap_wrapper_mounts_only_workdir_writable_and_requires_explicit_opt_in(repo, monkeypatch):
     import eval.grade as grader
     captured = []
     monkeypatch.setattr(grader, "_bubblewrap", lambda: "/usr/bin/bwrap")
-    monkeypatch.setattr(grader, "_run", lambda work, args, timeout=120:
+    monkeypatch.setattr(grader, "_run", lambda work, args, timeout=120, *, home:
                         captured.append(args) or {"returncode": 0, "output": "", "timeout": False})
     command(repo, "echo check")
     argv = captured[0]
@@ -653,19 +796,23 @@ def test_live_sandbox_availability_and_minimal_process_environment(repo, tmp_pat
     monkeypatch.setenv("ANY_API_KEY", "no-key")
     monkeypatch.setenv("ANY_TOKEN", "no-token")
     monkeypatch.setenv("ANY_SECRET", "no-secret")
-    code = "import json,os; print(json.dumps(dict(os.environ)))"
+    code = ("import json,os,tempfile; tempfile.TemporaryFile(); "
+            "print(json.dumps(dict(os.environ)))")
     result = command(repo, ["python3", "-c", code], **SMOKE)
     assert result["returncode"] == 0
     env = json.loads(result["output"])
-    assert set(env) <= set(process_env(repo)) | {"PWD"}
-    assert {key: value for key, value in env.items() if key != "PWD"} == process_env(repo)
-    assert env["HOME"] == env["TMPDIR"] == env.get("PWD", str(repo)) == str(repo)
+    home = Path(env["HOME"])
+    assert {key: value for key, value in env.items() if key != "PWD"} == process_env(home)
+    assert env.get("PWD", str(repo)) == str(repo)
+    assert not home.is_relative_to(repo)
     if _bubblewrap():
+        assert home == Path("/tmp")
         sentinel = tmp_path / "outside-workdir"
         sentinel.write_text("private")
         result = command(repo, ["python3", "-c", f"import os; print(os.path.exists({str(sentinel)!r}))"])
         assert result["output"].strip() == "False"
     else:
+        assert not home.exists()
         with pytest.raises(RuntimeError, match="bubblewrap"):
             command(repo, ["true"])
 
@@ -691,7 +838,8 @@ def test_provider_key_never_reaches_shell_or_parquet_trace(repo, tmp_path, monke
     assert "SECRET_PROVIDER_KEY" not in env
     # /bin/sh adds PWD itself; it is not inherited from the harness.
     assert set(env) <= set(process_env(Path(env["HOME"]))) | {"PWD"}
-    assert env.get("PWD", env["HOME"]) == env["HOME"]
+    assert Path(env["PWD"]).name == "work"
+    assert not Path(env["HOME"]).is_relative_to(env["PWD"])
     encoded = json.dumps(trace)
     assert secret not in encoded and "SECRET_PROVIDER_KEY" not in encoded
     assert os.environ["SECRET_PROVIDER_KEY"] == secret

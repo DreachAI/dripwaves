@@ -18,10 +18,31 @@ BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "anthropic": "https://api.anthropic.com/v1",
 }
+DEFAULT_MAX_TOKENS = 32_768
 
 
 class InfraError(RuntimeError):
     """Transport, rate limit, authentication or provider failure; not a model failure."""
+
+
+class ModelLimitError(RuntimeError):
+    """A model trajectory reached a provider generation or context limit."""
+
+
+def _context_rejected(response) -> bool:
+    try:
+        body = json.load(response)
+    except (UnicodeError, json.JSONDecodeError):
+        return False
+    error = body.get("error", body) if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return False
+    codes = ("context_length_exceeded", "context_window_exceeded", "prompt_too_long", "input_too_long")
+    return error.get("code") in codes or error.get("type") in codes or bool(re.search(
+        r"maximum context length|prompt is too long|input length and max_tokens exceed context limit"
+        r"|input token count .* exceeds the maximum number of tokens",
+        str(error.get("message", "")), re.I,
+    ))
 
 
 @dataclass
@@ -95,7 +116,7 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
 class Provider:
     def __init__(
         self, provider: str, model: str, *, base_url: str | None = None,
-        key_env: str | None = None, enable_thinking: bool = True, max_tokens: int = 4096,
+        key_env: str | None = None, enable_thinking: bool = True, max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = 0.0, timeout: float = 180, retries: int = 3,
         backoff_s: float = 1, input_usd_per_million: float | None = None,
         output_usd_per_million: float | None = None, cached_usd_per_million: float | None = None,
@@ -150,6 +171,8 @@ class Provider:
                         raise InfraError(f"HTTP {response.status}; retries exhausted")
                     time.sleep(self.backoff_s * 2 ** attempt)
                     continue
+                if response.status == 400 and _context_rejected(response):
+                    raise ModelLimitError("provider context limit reached")
                 if response.status != 200:
                     # Do not log arbitrary upstream bodies: they can echo credentials.
                     raise InfraError(f"provider HTTP {response.status}")

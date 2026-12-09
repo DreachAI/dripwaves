@@ -7,14 +7,14 @@ import datetime as dt
 import json
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import quote
 
 from store import Store, Writer
 
 from .agent import run_task
-from .providers import BASE_URLS, InfraError, Provider
+from .providers import BASE_URLS, DEFAULT_MAX_TOKENS, InfraError, Provider
 from .report import render_report
 
 
@@ -22,9 +22,12 @@ class LimitedProvider:
     def __init__(self, provider: Provider, concurrency: int):
         self.provider = provider
         self.semaphore = threading.BoundedSemaphore(concurrency)
+        self.cancelled = threading.Event()
 
     def complete(self, *args, **kwargs):
         with self.semaphore:
+            if self.cancelled.is_set():
+                raise CancelledError()
             return self.provider.complete(*args, **kwargs)
 
 
@@ -44,11 +47,11 @@ def _trace_markdown(record: dict) -> str:
 def run_benchmark(
     store: Store, provider: Provider, *, run_id: str, concurrency: int = 32, k: int = 1,
     provider_concurrency: int | None = None, freeze_id: int | None = None, split: str = "eval",
-    max_turns: int = 20, output_dir: str | Path = "runs", markdown_traces: bool = False,
+    output_dir: str | Path = "runs", markdown_traces: bool = False,
     allow_unsandboxed_local_smoke: bool = False,
 ) -> dict:
-    if concurrency < 1 or k < 1 or max_turns < 1 or (provider_concurrency is not None and provider_concurrency < 1):
-        raise ValueError("positive concurrency, k and turn count required")
+    if concurrency < 1 or k < 1 or (provider_concurrency is not None and provider_concurrency < 1):
+        raise ValueError("positive concurrency and k required")
     if not run_id or run_id in (".", "..") or Path(run_id).name != run_id:
         raise ValueError("run_id must be a directory basename")
     if split not in ("eval", "rlvr_train", "sft_train"):
@@ -59,7 +62,7 @@ def run_benchmark(
     config = {
         "provider": provider.provider, "model": provider.model, "base_url": provider.base_url,
         "enable_thinking": provider.enable_thinking, "max_tokens": provider.max_tokens,
-        "temperature": provider.temperature, "k": k, "split": split, "max_turns": max_turns,
+        "temperature": provider.temperature, "k": k, "split": split,
         "allow_unsandboxed_local_smoke": allow_unsandboxed_local_smoke,
     }
     store.create_run(run_id, config, freeze_id)
@@ -80,8 +83,9 @@ def run_benchmark(
     def sample(task: dict, index: int) -> dict:
         record = {"run_id": run_id, "task_id": task["task_id"], "sample_idx": index}
         try:
-            record.update(run_task(task, limited, max_turns=max_turns,
-                                   allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke))
+            record.update(run_task(task, limited, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke))
+        except CancelledError:
+            raise
         except InfraError as exc:
             record.update(status="infra_error", resolved=False, clean=False, error=str(exc),
                           turns=getattr(exc, "turns", []), diff=getattr(exc, "diff", ""))
@@ -91,17 +95,22 @@ def run_benchmark(
                           turns=getattr(exc, "turns", []), diff=getattr(exc, "diff", ""))
         return record
 
-    with Writer(store) as writer, ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = [executor.submit(sample, task, index) for task in tasks for index in range(k)
-                   if (task["task_id"], index) not in existing]
-        pending_writes = []
-        for future in as_completed(futures):
-            record = future.result()
-            pending_writes.append(writer.submit(record, split=split, decontam_freeze_hash=freeze_hash))
-            if markdown_traces:
-                (directory / f"{quote(record['task_id'], safe='')}_s{record['sample_idx']}.md").write_text(_trace_markdown(record))
-        for future in pending_writes:
-            future.result()
+    with Writer(store) as writer:
+        executor = ThreadPoolExecutor(max_workers=concurrency)
+        try:
+            futures = [executor.submit(sample, task, index) for task in tasks for index in range(k)
+                       if (task["task_id"], index) not in existing]
+            pending_writes = []
+            for future in as_completed(futures):
+                record = future.result()
+                pending_writes.append(writer.submit(record, split=split, decontam_freeze_hash=freeze_hash))
+                if markdown_traces:
+                    (directory / f"{quote(record['task_id'], safe='')}_s{record['sample_idx']}.md").write_text(_trace_markdown(record))
+            for future in pending_writes:
+                future.result()
+        finally:
+            limited.cancelled.set()
+            executor.shutdown(cancel_futures=True)
     return render_report(store, run_id, k=k, output_dir=output_dir, split=split)
 
 
@@ -118,8 +127,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("-C", "--concurrency", type=int, default=32)
     parser.add_argument("--provider-concurrency", type=int)
     parser.add_argument("--k", type=int, default=1)
-    parser.add_argument("--max-turns", type=int, default=20)
-    parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS,
+                        help="Per-request output allowance; set to the provider's lower limit when needed")
     parser.add_argument("--temperature", type=float, default=0)
     parser.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--markdown-traces", action="store_true")
@@ -132,7 +141,7 @@ def main(argv: list[str] | None = None) -> None:
     summary = run_benchmark(
         Store(args.db), provider, run_id=args.run_id, concurrency=args.concurrency, k=args.k,
         provider_concurrency=args.provider_concurrency, freeze_id=args.freeze_id, split=args.split,
-        max_turns=args.max_turns, output_dir=args.output_dir, markdown_traces=args.markdown_traces,
+        output_dir=args.output_dir, markdown_traces=args.markdown_traces,
         allow_unsandboxed_local_smoke=args.allow_unsandboxed_local_smoke,
     )
     print(json.dumps(summary, indent=2))

@@ -80,6 +80,10 @@ describe("checkSource", () => {
       NET,
       "fetch is called directly, never aliased",
     ]);
+    for (const expr of ["fetch.call(globalThis, url)", "fetch.apply(globalThis, args)", "fetch.bind(globalThis)"]) {
+      expect(rules("orders/contract.ts", `${expr};`)).toEqual([NET, "fetch is called directly, never aliased"]);
+    }
+    expect(rules("orders/contract.ts", 'globalThis["fetch"](url, { signal });')).toEqual([NET]);
     expect(rules("orders/contract.ts", 'const h = await import("node:https");\n')).toEqual([NET]);
     expect(rules("orders/contract.ts", "const h = await import(name);\n")).toEqual([
       "an import names its module as a literal",
@@ -188,6 +192,16 @@ describe("checkSource", () => {
     expect(rules("orders/ops/open.ts", "export const a = 1;\nexport const b = 2;\n")).toEqual([
       "an operation file has one export",
     ]);
+  });
+
+  test("lanes cannot import a raw database driver or the base pool", () => {
+    const lane = "export function call(plan: P, signal: AbortSignal) {}";
+    const noDatabase = "a lane has no database: it takes a plan and answers";
+    for (const specifier of ["@workdesk/base/pool", "../../base/pool.ts", "@electric-sql/pglite"]) {
+      expect(rules("alerts/lanes/notice.ts", `const pool = await import("${specifier}");\n${lane}`)).toEqual([
+        noDatabase,
+      ]);
+    }
   });
 
   test("finds the same function written twice, as a declaration or an arrow", () => {

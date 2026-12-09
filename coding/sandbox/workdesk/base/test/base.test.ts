@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
+import { WORKER_HANDLE } from "../contract.ts";
 import type { Op } from "../op.ts";
 import { Claim, Settlement } from "../routes.ts";
 import { world } from "../testkit/world.ts";
@@ -57,6 +58,21 @@ describe("the door", () => {
     });
     expect(seen).toEqual([{ n: 0 }]);
     expect(await w.rows<{ n: number }>`select count(*)::int as n from order_item`).toEqual([{ n: 1 }]);
+  });
+
+  test("replays only for the same operation and authorized account in its workspace", async () => {
+    const owner = w.who(w.acme, "owner");
+    const key = "request-1";
+    expect(await Promise.all([w.press(ping, {}, owner, key), w.press(ping, {}, owner, key)])).toEqual([
+      { status: "pinged" },
+      { status: "pinged", replay: true },
+    ]);
+    expect(await w.press({ ...ping, name: "base.other" }, {}, owner, key)).toMatchObject({ reason: "conflict" });
+    expect(await w.press(ping, {}, w.who(w.acme, "viewer"), key)).toMatchObject({ reason: "conflict" });
+    const worker = { kind: "worker", workspaceId: w.acme.id, handle: WORKER_HANDLE } as const;
+    expect(await w.press(ping, {}, worker, key)).toMatchObject({ reason: "conflict" });
+    expect(await w.press(ping, {}, w.who(w.other, "owner"), key)).toEqual({ status: "pinged" });
+    expect(await w.press(ping, {}, owner, key)).toEqual({ status: "pinged", replay: true });
   });
 
   test("admits a member, refuses a suspended workspace and an unknown one", async () => {

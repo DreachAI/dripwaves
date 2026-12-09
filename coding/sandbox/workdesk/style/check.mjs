@@ -16,6 +16,8 @@ const NETWORK = [
 ];
 const NETWORK_HOMES = [/^base\/lane\.ts$/, /^[a-z]+\/lanes\/[a-z]+\.ts$/];
 const NETWORK_GLOBALS = ["globalThis", "window", "self"];
+const DATABASE_IMPORT =
+  /^(?:(?:@workdesk\/)?base\/(?:op|pool)(?:\.ts)?$|(?:@electric-sql\/pglite|pg|pg-pool|postgres)(?:\/|$))/;
 const SQL_HOMES = [
   /^[a-z]+\/store\/[a-z]+\.ts$/,
   /^base\/(execute|loop|pool)\.ts$/,
@@ -129,12 +131,18 @@ export function checkSource(path, text) {
       if (named && ts.isStringLiteral(named)) imports.push({ node, name: named.text });
       else find(node, "an import names its module as a literal");
     }
-    if (ts.isIdentifier(node) && node.text === "fetch" && !ts.isPropertyAccessExpression(node.parent)) {
+    if (
+      ts.isIdentifier(node) &&
+      node.text === "fetch" &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+    ) {
       networkCall(node);
     }
     if (
-      ts.isPropertyAccessExpression(node) &&
-      node.name.text === "fetch" &&
+      ((ts.isPropertyAccessExpression(node) && node.name.text === "fetch") ||
+        (ts.isElementAccessExpression(node) &&
+          ts.isStringLiteralLike(node.argumentExpression) &&
+          node.argumentExpression.text === "fetch")) &&
       NETWORK_GLOBALS.includes(node.expression.getText(source))
     ) {
       networkCall(node);
@@ -228,7 +236,7 @@ function boundary(path, name) {
   const target = resolved.match(/^@workdesk\/([a-z]+)\/(.+)$/) ?? resolved.match(/^([a-z]+)\/(.+)\.ts$/);
   if (/\/test\//.test(path) && resolved.includes("/store/"))
     return ["a test imports no store/: it reads rows through world"];
-  if (/\/lanes\//.test(path) && (resolved.includes("/store/") || resolved === "@workdesk/base/op")) {
+  if (/\/lanes\//.test(path) && (resolved.includes("/store/") || DATABASE_IMPORT.test(resolved))) {
     return ["a lane has no database: it takes a plan and answers"];
   }
   if (!target) return resolved.startsWith("../") || resolved.startsWith("apps/") ? [ACROSS] : [];

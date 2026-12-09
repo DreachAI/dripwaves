@@ -43,7 +43,7 @@ from eval.freehand import (  # noqa: E402
     run_freehand_cli_workspace,
     run_freehand_workspace,
 )
-from eval.grade import drip_checks  # noqa: E402
+from eval.grade import drip_checks, is_test  # noqa: E402
 from eval.providers import BASE_URLS, InfraError, Provider  # noqa: E402
 
 HARNESSES = ("freehand", "classic", "freehand-cli")
@@ -677,7 +677,9 @@ def _execute_workdesk_task(
     check_with_test_ok, check_with_test_out = graded["check_with_test_ok"], graded["check_with_test_out"]
     test_ok, test_out = graded["test_ok"], graded["test_out"]
 
-    checks = drip_checks(diff)
+    new_tests = tuple(path for path in after_snap.keys() - base_snap.keys()
+                      if is_test(path) and path not in protected_touched)
+    checks = drip_checks(diff, authorized_test_paths=new_tests, source_files=after_snap)
     hard_flags = list(checks["hard_flags"])
     lint_flags = list(checks["lint_flags"])
     if protected_touched:
@@ -753,7 +755,10 @@ def _execute_perf_task(
             f"{task['prompt']}\n\n"
             f"Edit `solution.ts` in the current workspace (initialized from `baseline.ts`). "
             f"Required exports: {', '.join(task.get('exports', []))}. "
-            f"You can verify locally with `tsc --noEmit`, "
+            "Strict TypeScript: no `any`, no type assertions/casts except `as const`, "
+            "no `@ts-*` suppressions; must pass `tsc --noEmit -p tsconfig.json`. "
+            f"Minimum measured speedup vs baseline: {task.get('min_speedup', 1.5)}x. "
+            f"You can verify locally with `tsc --noEmit -p tsconfig.json`, "
             f"`node --no-warnings --experimental-transform-types correctness.test.mjs ./solution.ts`, and "
             f"`node --no-warnings --experimental-transform-types bench.mjs ./solution.ts`."
         )
@@ -772,25 +777,16 @@ def _execute_perf_task(
 
         if sol_path.is_file():
             cand_res = perf_mod.evaluate_target(task, sol_path, 30, allow_unsandboxed_local_smoke)
-            base_ok, base_data, _ = perf_mod.run_bench(suite_dir, suite_dir / "baseline.ts", 30,
-                                                       allow_unsandboxed_local_smoke)
         else:
             cand_res = {
                 "passed": False, "tsc_ok": False, "no_any_ok": False, "correctness_ok": False, "bench_ok": False,
                 "p50_ms": None, "p95_ms": None, "min_ms": None, "ops_per_sec": None, "checksum": None,
                 "errors": ["solution.ts missing"],
             }
-            base_ok, base_data = False, None
 
-    baseline_p50 = base_data["p50_ms"] if (base_ok and base_data) else None
-    checksum_ok = True
-    if base_ok and base_data and cand_res.get("checksum") is not None:
-        checksum_ok = cand_res["checksum"] == base_data["checksum"]
-        if not checksum_ok:
-            cand_res["errors"].append("checksum mismatch vs baseline")
-    speedup = None
-    if baseline_p50 and cand_res.get("p50_ms") and cand_res["p50_ms"] > 0:
-        speedup = round(baseline_p50 / cand_res["p50_ms"], 2)
+    baseline_p50 = cand_res.get("baseline_p50_ms")
+    speedup = cand_res.get("speedup_vs_baseline")
+    checksum_ok = bool(cand_res["bench_ok"])  # The perf owner checks both runs against the pinned checksum.
 
     resolved = bool(cand_res["passed"] and checksum_ok)
     hard_flags: list[str] = []
@@ -944,6 +940,8 @@ def _execute_visual_task(
         prompt = (
             f"# {task['title']}\n\n{task['prompt']}\n\n"
             f"Edit `index.html` in the current workspace (initialized from `starter.html`). "
+            "All inline JavaScript, in both plain and module script tags, must pass "
+            "`tsc --noEmit --allowJs --checkJs --strict` with ES2022 and DOM libraries; use JSDoc types as needed. "
             f"Ensure clean rendering at both 1440x900 desktop and 390x844 mobile viewports."
         )
         agent_out = _run_agent_on_workspace(

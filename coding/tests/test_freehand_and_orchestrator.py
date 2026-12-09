@@ -109,6 +109,9 @@ def test_freehand_prompt_and_single_bash_tool_spec():
     words = prompt.split()
     assert 140 <= len(words) <= 240, f"expected ~200-word descriptive prompt, got {len(words)} words"
     assert "Tool: bash." in prompt
+    assert "current working directory (`.`)" in prompt
+    assert "`ls`/`rg`" in prompt and "do not scan `/` with `find /`" in prompt
+    assert "command -v node tsc" in prompt
     assert "/tmp/freehand/transcript.json" in prompt
     assert "/tmp/freehand/history.md" in prompt
 
@@ -603,6 +606,9 @@ def test_end_to_end_multisuite_run_to_compare_html_and_md(tmp_path):
 
             # Decide which file to write based on task prompt
             if "dedupeRecords" in user_prompt:
+                assert all(rule in user_prompt for rule in
+                           ("no `any`", "except `as const`", "no `@ts-*` suppressions",
+                            "tsc --noEmit -p tsconfig.json", "speedup vs baseline: 1.5x"))
                 src = perf_gold if pass_all else "export const broken: any = 1;\n"
                 target = "solution.ts"
             elif "parseSemver" in user_prompt:
@@ -670,7 +676,8 @@ def test_end_to_end_multisuite_run_to_compare_html_and_md(tmp_path):
     perf_row = next(row for row in gold_json["results"] if row["suite"] == "perf")
     assert perf_row["resolved"] is True
     assert perf_row["p50_ms"] is not None and perf_row["p50_ms"] > 0
-    assert perf_row["speedup_vs_baseline"] is not None and perf_row["speedup_vs_baseline"] > 1.0
+    assert perf_row["speedup_vs_baseline"] is not None and perf_row["speedup_vs_baseline"] >= 1.5
+    assert perf_row["speedup_vs_baseline"] == perf_row["grader_output"]["speedup_vs_baseline"]
     assert perf_row["thinking"] and perf_row["tool_trace"] and perf_row["diff"]
     assert perf_row["grader_output"]["passed"] is True
 

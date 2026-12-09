@@ -376,16 +376,36 @@ def _changed_lines(diff: str) -> tuple[str, str, list[str], int]:
     return "\n".join(added), "\n".join(removed), paths, loc
 
 
-def _added_by_path(diff: str) -> dict[str, str]:
-    """Added lines grouped per target file, so each file's additions are lexed on their own."""
-    added: dict[str, list[str]] = collections.defaultdict(list)
-    path = ""
+def _added_type_escapes(diff: str, source_files: dict[str, str] | None = None) -> dict[str, list[tuple[str, int]]]:
+    """Lex postimages before selecting additions: diff hunks can start inside a SQL template."""
+    added: dict[str, set[int]] = collections.defaultdict(set)
+    context: dict[str, dict[int, str]] = collections.defaultdict(dict)
+    path, number = "", 1
     for line in diff.splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else ""
+            number = 1
+        elif line.startswith("@@ "):
+            match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
+            if match:
+                number = int(match[1])
         elif line.startswith("+"):
-            added[path].append(line[1:])
-    return {name: "\n".join(lines) for name, lines in added.items()}
+            added[path].add(number)
+            context[path][number] = line[1:]
+            number += 1
+        elif line.startswith(" "):
+            context[path][number] = line[1:]
+            number += 1
+    result = {}
+    for path, numbers in added.items():
+        if not _TS_PATH.search(path):
+            continue
+        source = (source_files or {}).get(path)
+        if source is None:
+            lines = context[path]
+            source = "\n".join(lines.get(i, "") for i in range(1, max(lines) + 1))
+        result[path] = [(kind, line) for kind, line in type_escapes(source, casts=True) if line in numbers]
+    return result
 
 
 def shell_facts(text: str) -> tuple[set[str], bool]:
@@ -460,10 +480,11 @@ def facts_first_tool_discipline(trajectory: list[dict]) -> dict:
 def drip_checks(
     diff: str, *, gold_diff_loc: int | None = None, tsc_new_errors: int = 0,
     allow_caps: bool = False, authorized_test_paths: tuple[str, ...] = (), trajectory: list[dict] | None = None,
+    source_files: dict[str, str] | None = None,
 ) -> dict:
     added, _, paths, loc = _changed_lines(diff)
     flags, hard = [], []
-    if any(type_escapes(text, casts=True) for path, text in _added_by_path(diff).items() if _TS_PATH.search(path)):
+    if any(_added_type_escapes(diff, source_files).values()):
         hard.append("no_type_escape")
     if (any(is_test(path) and path not in authorized_test_paths for path in paths)
             or re.search(r"\b(?:it|test|describe)\s*\.\s*(?:skip|only)\b", added)):
@@ -516,7 +537,11 @@ def grade(
         tests = command(clean, test_command, timeout, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke)
     new_errors = sum((diagnostics(tsc) - diagnostics(baseline_tsc)).values())
     checks = drip_checks(diff, gold_diff_loc=gold_diff_loc, tsc_new_errors=new_errors, allow_caps=allow_caps,
-                         authorized_test_paths=authorized_test_paths, trajectory=trajectory)
+                         authorized_test_paths=authorized_test_paths, trajectory=trajectory,
+                         source_files={name: (repo / name).read_text(encoding="utf-8", errors="replace")
+                                       for name in set(_changed_lines(diff)[2])
+                                       if _TS_PATH.search(name)
+                                       and (state := _state(repo / name, repo)) and state[0] == "file"})
     if protected or metadata_changed:
         flag = "protected_file_tampering"
         checks["hard_flags"].append(flag)

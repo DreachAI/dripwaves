@@ -11,5 +11,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["baseline.ts", "gold.ts"]
+  "include": ["baseline.ts", "solution.ts"]
 }

@@ -98,7 +98,7 @@ def run_bench(suite_dir: Path, ts_file: Path, timeout: int,
     return True, data, ""
 
 
-def evaluate_target(
+def _evaluate_target(
     task: dict[str, Any],
     target_path: Path,
     timeout: int,
@@ -144,6 +144,29 @@ def evaluate_target(
     }
 
 
+def evaluate_target(
+    task: dict[str, Any], target_path: Path, timeout: int, allow_unsandboxed: bool = False, *,
+    skip_baseline: bool = False,
+) -> dict[str, Any]:
+    """A candidate passes only with measured speedup, not merely baseline-equivalent correctness."""
+    result = _evaluate_target(task, target_path, timeout, allow_unsandboxed)
+    baseline_p50, speedup = None, None
+    if result["bench_ok"] and not skip_baseline:
+        suite_dir = PERF_DIR / task["suite_dir"]
+        base_ok, base_data, base_error = run_bench(suite_dir, suite_dir / "baseline.ts", timeout, allow_unsandboxed)
+        if base_ok and base_data is not None and result["p50_ms"] > 0:
+            baseline_p50 = base_data["p50_ms"]
+            speedup = baseline_p50 / result["p50_ms"]
+        else:
+            result["errors"].append(f"baseline benchmark failed: {base_error}")
+    minimum = float(task.get("min_speedup", 1.5))
+    speedup_ok = speedup is not None and speedup >= minimum
+    if not speedup_ok:
+        result["errors"].append(f"speedup {speedup!r} below required {minimum}x (measured baseline required)")
+    return {**result, "passed": result["passed"] and speedup_ok, "baseline_p50_ms": baseline_p50,
+            "speedup_vs_baseline": speedup, "min_speedup": minimum, "speedup_ok": speedup_ok}
+
+
 def load_tasks(filter_ids: set[str] | None = None) -> list[dict[str, Any]]:
     manifest = json.loads(TASKS_PATH.read_text(encoding="utf-8"))
     tasks = manifest["tasks"]
@@ -163,11 +186,12 @@ def verify_all(tasks: list[dict[str, Any]], timeout: int, emit_json: bool, allow
 
     for task in tasks:
         suite_dir = PERF_DIR / task["suite_dir"]
-        baseline_res = evaluate_target(task, suite_dir / "baseline.ts", timeout, allow_unsandboxed)
-        gold_res = evaluate_target(task, suite_dir / "gold.ts", timeout, allow_unsandboxed)
+        baseline_res = _evaluate_target(task, suite_dir / "baseline.ts", timeout, allow_unsandboxed)
+        gold_res = _evaluate_target(task, suite_dir / "gold.ts", timeout, allow_unsandboxed)
 
         # Also verify the suite's own tsconfig.json passes directly
         with workspace(suite_dir, suite_dir / "gold.ts") as work:
+            shutil.copyfile(suite_dir / "gold.ts", work / "solution.ts")
             suite_tsc = command(work, ["tsc", "-p", "tsconfig.json"], timeout,
                                 allow_unsandboxed_local_smoke=allow_unsandboxed)
         suite_tsc_ok = suite_tsc["returncode"] == 0 and not suite_tsc["timeout"]
@@ -277,24 +301,8 @@ def evaluate_candidate(
     skip_baseline: bool,
     allow_unsandboxed: bool = False,
 ) -> int:
-    suite_dir = PERF_DIR / task["suite_dir"]
-    cand_res = evaluate_target(task, candidate_path, timeout, allow_unsandboxed)
-
-    baseline_p50_ms: float | None = None
-    speedup: float | None = None
-    if not skip_baseline:
-        base_ok, base_data, _ = run_bench(suite_dir, suite_dir / "baseline.ts", timeout, allow_unsandboxed)
-        if base_ok and base_data is not None:
-            baseline_p50_ms = base_data["p50_ms"]
-            if cand_res["passed"] and cand_res["p50_ms"] and cand_res["p50_ms"] > 0:
-                speedup = round(baseline_p50_ms / cand_res["p50_ms"], 2)
-
-    report = {
-        **cand_res,
-        "baseline_p50_ms": baseline_p50_ms,
-        "speedup_vs_baseline": speedup,
-    }
-    print(json.dumps(report, indent=2))
+    cand_res = evaluate_target(task, candidate_path, timeout, allow_unsandboxed, skip_baseline=skip_baseline)
+    print(json.dumps(cand_res, indent=2))
     return 0 if cand_res["passed"] else 1
 
 
@@ -320,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-baseline",
         action="store_true",
-        help="Skip baseline timing when evaluating a single --candidate.",
+        help="Skip baseline timing for diagnostics only; without measured speedup a candidate cannot pass.",
     )
     parser.add_argument(
         "--timeout",

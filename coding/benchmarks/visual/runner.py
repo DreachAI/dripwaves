@@ -3,7 +3,7 @@
 
 Auto-detects Playwright (local Node playwright / playwright-core), local headless
 Chrome/Chromium (via Node 24 native CDP), or Daytona CLI fallback, typechecks
-embedded <script type="module"> blocks via `tsc --noEmit`, runs each suite's
+embedded classic and module <script> blocks via `tsc --checkJs`, runs each suite's
 `verify.mjs` across 1440x900 desktop & 390x844 mobile, and verifies generated
 PNG screenshots.
 """
@@ -13,12 +13,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 from pathlib import Path
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -94,27 +94,43 @@ def _browser_binds() -> tuple[str, ...]:
     return tuple(binds)
 
 
+class _InlineScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.blocks: list[str] = []
+        self.javascript = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.javascript = (dict(attrs).get("type") or "").strip().lower() in (
+                "", "module", "text/javascript", "application/javascript")
+
+    def handle_data(self, data):
+        if self.javascript:
+            self.blocks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.javascript = False
+
+
 def check_embedded_script_tsc(html_path: Path, *, strict_check_js: bool, allow_unsandboxed: bool = False) -> dict:
-    """Extract <script type="module"> blocks and validate via sandboxed `tsc --noEmit`."""
+    """Typecheck every inline JavaScript block, including classic and module scripts."""
     if not shutil.which("tsc"):
         return {"ok": False, "skipped": True, "detail": "tsc not installed"}
 
-    content = html_path.read_text(encoding="utf-8")
-    blocks = re.findall(
-        r"<script\b[^>]*type=[\"']module[\"'][^>]*>(.*?)</script>",
-        content,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    source = "\n".join(b.strip() for b in blocks if b.strip())
+    scripts = _InlineScripts()
+    scripts.feed(html_path.read_text(encoding="utf-8"))
+    source = "\n".join(scripts.blocks)
     if not source:
-        return {"ok": True, "skipped": False, "detail": "no module script body"}
+        return {"ok": True, "skipped": False, "detail": "no inline JavaScript body"}
 
     use_check_js = strict_check_js or ("@ts-check" in source)
     with tempfile.TemporaryDirectory(prefix="drip-vis-tsc-") as td:
         name = f"{html_path.stem}.mjs"
         (Path(td) / name).write_text(source + "\n", encoding="utf-8")
         cmd = ["tsc", "--noEmit", "--allowJs", *(["--checkJs"] if use_check_js else []),
-               "--target", "es2022", "--lib", "es2022,dom,dom.iterable", "--module", "esnext", name]
+               "--strict", "--target", "es2022", "--lib", "es2022,dom,dom.iterable", "--module", "esnext", name]
         proc = command(Path(td), cmd, 30, allow_unsandboxed_local_smoke=allow_unsandboxed)
         ok = proc["returncode"] == 0 and not proc["timeout"]
         return {

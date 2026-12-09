@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import difflib
 import json
 import shlex
 import shutil
@@ -95,6 +96,33 @@ def test_type_escape_lexer_has_no_export_or_string_exemptions():
     assert kinds("/* @ts-expect-error */ f();") == ["ts_directive"]
 
 
+@pytest.mark.parametrize(("source", "casts"), [
+    ('const query = sql`SELECT id, url as "orderUrl", body as text FROM orders`;', 0),
+    ('const query = "SELECT body as text"; // foo as Bar\n/* foo as Bar */', 0),
+    ("const x = foo as Bar;", 1),
+    ("const x = `${foo as Bar}`;", 1),
+    ("const x = `text as Alias ${`nested ${foo as Bar}`} more as text`;", 1),
+])
+def test_sql_aliases_are_text_but_template_interpolation_is_code(source, casts):
+    assert sum(kind == "non_const_cast" for kind, _ in grade.type_escapes(source, casts=True)) == casts
+    diff = "--- /dev/null\n+++ b/query.ts\n@@ -0,0 +1 @@\n" + "".join(
+        f"+{line}\n" for line in source.splitlines())
+    assert ("no_type_escape" in grade.drip_checks(diff)["hard_flags"]) == bool(casts)
+
+
+def test_drip_checks_lexes_full_source_when_sql_opener_is_outside_diff():
+    before = 'const old = value as Existing;\nconst q = sql`\nSELECT\n  id,\n  url,\n  body\nFROM orders\n`;\n'
+    after = before.replace("  url,", '  url as "orderUrl",').replace("  body\n", "  body as text\n")
+    diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                       fromfile="a/query.ts", tofile="b/query.ts", n=1))
+    assert "sql`" not in diff and "as Existing" not in diff
+    assert grade.drip_checks(diff, source_files={"query.ts": after})["hard_flags"] == []
+    after += "const cast = `${foo as Bar}`;\n"
+    diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                       fromfile="a/query.ts", tofile="b/query.ts", n=1))
+    assert grade.drip_checks(diff, source_files={"query.ts": after})["hard_flags"] == ["no_type_escape"]
+
+
 @pytest.mark.parametrize("added", ["export type Unsafe = any;", "const v = value as\n  any;",
                                    "export const x = 1 as number;"])
 def test_every_grader_flags_the_same_type_escapes(behavioral, tmp_path, added):
@@ -169,6 +197,49 @@ def test_behavioral_sqlite_queries_have_a_deadline(behavioral, tmp_path):
 
 
 # --- perf / rust_to_ts / oss_benchmarks anti-cheat ------------------------------------------------
+
+
+def test_all_perf_workspace_configs_check_solution_not_gold(tmp_path):
+    configs = sorted((BENCH / "perf").glob("suites/*/tsconfig.json"))
+    assert len(configs) == 15
+    for path in configs:
+        assert json.loads(path.read_text())["include"] == ["baseline.ts", "solution.ts"], path
+    shutil.copyfile(configs[0], tmp_path / "tsconfig.json")
+    (tmp_path / "baseline.ts").write_text("export const baseline = 1;\n")
+    (tmp_path / "solution.ts").write_text('export const broken: number = "wrong";\n')
+    result = grade.command(tmp_path, ["tsc", "--noEmit", "-p", "tsconfig.json"],
+                           allow_unsandboxed_local_smoke=True)
+    assert result["returncode"] != 0 and "solution.ts" in result["output"] and "TS2322" in result["output"]
+
+
+@pytest.mark.parametrize(("speedup", "minimum", "passed"), [
+    (1.01, 1.5, False), (1.499, 1.5, False), (1.5, 1.5, True), (2.0, 2.5, False),
+])
+def test_perf_candidate_requires_measured_minimum_speedup(tmp_path, monkeypatch, capsys, speedup, minimum, passed):
+    perf = _load("sec_perf", "perf/runner.py")
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "baseline.ts").write_text("export const x = 1;\n")
+    candidate = tmp_path / "solution.ts"
+    shutil.copyfile(suite / "baseline.ts", candidate)  # Unedited baseline must not pass at 1.01x.
+    task = {"task_id": "speedup", "tier": "easy", "suite_dir": "suite"}
+    if minimum != 1.5:
+        task["min_speedup"] = minimum
+    monkeypatch.setattr(perf, "PERF_DIR", tmp_path)
+    monkeypatch.setattr(perf, "run_tsc_for_file", lambda *args: (True, ""))
+    monkeypatch.setattr(perf, "run_correctness", lambda *args: (True, ""))
+
+    def bench(_suite, target, *_args):
+        ms = speedup if target.name == "baseline.ts" else 1.0
+        return True, {"p50_ms": ms, "p95_ms": ms, "min_ms": ms, "ops_per_sec": 1, "checksum": "same"}, ""
+
+    monkeypatch.setattr(perf, "run_bench", bench)
+    result = perf.evaluate_target(task, candidate, 30)
+    assert result["passed"] is passed and result["speedup_ok"] is passed
+    assert result["speedup_vs_baseline"] == speedup
+    assert perf.evaluate_candidate(task, candidate, 30, False) == (0 if passed else 1)
+    assert json.loads(capsys.readouterr().out)["passed"] is passed
+    assert not perf.evaluate_target(task, candidate, 30, skip_baseline=True)["passed"]
 
 
 @needs_bwrap
@@ -281,7 +352,83 @@ def test_workdesk_grade_candidate_restores_protected_files(workdesk, tmp_path):
     assert "hidden ok" in graded["test_out"]
 
 
+@pytest.mark.parametrize(("rel", "action", "tampered"), [
+    ("orders/test/new_feature.test.ts", "create", False),
+    ("orders/test/title.test.ts", "modify", True),
+    ("orders/test/title.test.ts", "delete", True),
+    ("orders/test/hidden.test.ts", "create", True),
+    ("orders/test/verify_fake.test.ts", "create", True),
+    (".verify/extra.test.ts", "create", True),
+])
+def test_workdesk_allows_new_regressions_not_existing_or_verifier_tests(tmp_path, monkeypatch, rel, action, tampered):
+    from benchmarks import run_all
+
+    template = tmp_path / "template"
+    (template / "orders/test").mkdir(parents=True)
+    (template / "package.json").write_text(json.dumps({"type": "module", "scripts": {
+        "check": "node --check orders/test/title.test.ts", "test": "node --test orders/test/*.test.ts"}}))
+    (template / "orders/test/title.test.ts").write_text("import 'node:test';\n")
+    # The query opener is deliberately outside the changed hunk's context.
+    query = 'export const q = `\nSELECT\n  id,\n  status,\n  created_at,\n  url,\n  body\nFROM orders\n`;\n'
+    (template / "orders/query.ts").write_text(query)
+    task = {"task_id": "wd-regression", "prompt": "Ship the change", "base_mutations": [],
+            "verify_tests": [{"path": "orders/test/hidden.test.ts", "content": "import 'node:test';\n"}]}
+
+    def agent(work, *_args, **_kwargs):
+        target = work / rel
+        if action == "delete":
+            target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("import { test } from 'node:test';\ntest('agent regression ran', () => {});\n")
+        (work / "orders/query.ts").write_text(query.replace("  url,", '  url as "orderUrl",'))
+        return {}
+
+    monkeypatch.setattr(run_all, "_run_agent_on_workspace", agent)
+    result = run_all._execute_workdesk_task(task, None, template_dir=template, benchmarks_dir=BENCH,
+                                            harness="freehand", max_turns=1, allow_unsandboxed_local_smoke=True)
+    assert result["grader_output"]["protected_touched"] == ([rel] if tampered else [])
+    assert result["resolved"] is (not tampered) and result["clean"] is (not tampered)
+    assert set(result["hard_flags"]) == ({"protected_file_tampering", "no_test_tampering"} if tampered else set())
+    if not tampered:
+        assert "agent regression ran" in result["tests"]["output"]  # The grader actually ran the new test.
+
+
 # --- visual -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tag", ["<script>", '<script type="module">', '<script type="text/javascript">'])
+def test_visual_typechecks_every_inline_script_kind(tmp_path, tag):
+    visual = _load("sec_visual", "visual/runner.py")
+    html = tmp_path / "page.html"
+    html.write_text(f'{tag}/** @type {{number}} */ const count = "wrong";</script>')
+    result = visual.check_embedded_script_tsc(html, strict_check_js=True, allow_unsandboxed=True)
+    assert not result["ok"] and "TS2322" in result["detail"]
+    html.write_text(f'{tag}function untyped(value) {{ return value; }}</script>')
+    result = visual.check_embedded_script_tsc(html, strict_check_js=True, allow_unsandboxed=True)
+    assert not result["ok"] and "TS7006" in result["detail"]
+    html.write_text(f'{tag}/** @type {{number}} */ const count = 1;</script>')
+    assert visual.check_embedded_script_tsc(html, strict_check_js=True, allow_unsandboxed=True)["ok"]
+
+
+def test_visual_checks_later_blocks_but_not_json_data(tmp_path):
+    visual = _load("sec_visual", "visual/runner.py")
+    html = tmp_path / "page.html"
+    html.write_text('<script type="application/json">{"not": "javascript"}</script><script>const x = 1;</script>')
+    assert visual.check_embedded_script_tsc(html, strict_check_js=True, allow_unsandboxed=True)["ok"]
+    html.write_text(html.read_text() + '<script data-type="application/json">/** @type {number} */ const y = "wrong";</script>')
+    assert not visual.check_embedded_script_tsc(html, strict_check_js=True, allow_unsandboxed=True)["ok"]
+
+
+def test_visual_prompts_publish_required_selector_and_layout_contracts():
+    visual = _load("sec_visual", "visual/runner.py")
+    prompts = {task["task_id"]: task["prompt"] for task in visual.load_tasks()}
+    assert ".cmdk-item-title" in prompts["vis_04_cmdk_palette"]
+    assert '[data-testid="pref-row"]' in prompts["vis_05_alerts_settings_panel"]
+    assert "first column" in prompts["vis_06_sticky_data_table"]
+    assert "left: 0" in prompts["vis_06_sticky_data_table"]
+    assert all(contract in prompts["vis_09_side_by_side_diff_ui"] for contract in
+               (".code-line", '[data-testid="left-lines"]', '[data-testid="diff-pane-unified"]'))
 
 
 def test_visual_static_server_rejects_sibling_prefix_dirs(tmp_path):

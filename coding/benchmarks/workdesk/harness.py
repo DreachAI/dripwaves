@@ -33,6 +33,8 @@ VERIFY_TEST_RE = re.compile(r"^(?:(?:base|alerts|orders|dispatch|billing|wiring|
 
 def _is_protected(path: str) -> bool:
     name = Path(path).name
+    if ".verify" in Path(path).parts:
+        return True
     if re.search(r"(^|/)(__tests__|tests?|specs?)/|(?:^|[./_-])(test|spec)\.[^/]+$", path, re.I):
         return True
     # style/ is the audit tooling; knip.json and the workspace file decide what `check` inspects.
@@ -51,6 +53,17 @@ def _is_protected(path: str) -> bool:
             ".gitattributes",
             ".oxlintrc*",
         )
+    )
+
+
+def _is_new_agent_test(path: str, pristine: dict[str, Path], verify_paths: set[str]) -> bool:
+    """New owning-module tests are allowed, never tooling or reserved verifier paths."""
+    return (
+        path not in pristine
+        and path not in verify_paths
+        and bool(re.match(r"^(?:(?:base|alerts|orders|dispatch|billing|wiring)|apps/web)/test/[^/]+\.test\.ts$", path))
+        and not re.match(r"verify(?:[_.-].*)?\.test\.ts$", Path(path).name, re.I)
+        and not fnmatch.fnmatch(Path(path).name, "*.config.*")
     )
 
 
@@ -335,9 +348,10 @@ def grade_candidate(task: dict[str, Any], work_dir: Path, template: Path, *,
         pristine, _ = _source_files(grade_dir)
         submitted, links = _source_files(work_dir)
         tampered = sorted(links)
+        verify_paths = {entry["path"] for entry in task["verify_tests"]}
         for rel, path in submitted.items():
             data = path.read_bytes()
-            if _is_protected(rel):
+            if _is_protected(rel) and not _is_new_agent_test(rel, pristine, verify_paths):
                 if rel not in pristine or pristine[rel].read_bytes() != data:
                     tampered.append(rel)
                 continue
@@ -353,7 +367,8 @@ def grade_candidate(task: dict[str, Any], work_dir: Path, template: Path, *,
         graded = _grade_tree(grade_dir, task, _scripts(template), check_clean=True,
                              allow_unsandboxed=allow_unsandboxed)
     graded["protected_touched"] = sorted(set(tampered))
-    graded["passed"] = graded["check_clean_ok"] and graded["check_with_test_ok"] and graded["test_ok"]
+    graded["passed"] = (graded["check_clean_ok"] and graded["check_with_test_ok"]
+                        and graded["test_ok"] and not tampered)
     return graded
 
 

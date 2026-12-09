@@ -1,23 +1,9 @@
 import { posix } from "node:path";
 import ts from "@typescript/typescript6";
 
-const NETWORK = [
-  "node:http",
-  "node:https",
-  "node:http2",
-  "node:net",
-  "node:tls",
-  "node:dgram",
-  "undici",
-  "axios",
-  "got",
-  "ws",
-  "@workdesk/base/lane",
-];
+const NETWORK = ["http", "https", "http2", "net", "tls", "dgram", "undici", "axios", "got", "ws"];
 const NETWORK_HOMES = [/^base\/lane\.ts$/, /^[a-z]+\/lanes\/[a-z]+\.ts$/];
 const NETWORK_GLOBALS = ["globalThis", "window", "self"];
-const DATABASE_IMPORT =
-  /^(?:(?:@workdesk\/)?base\/(?:op|pool)(?:\.ts)?$|(?:@electric-sql\/pglite|pg|pg-pool|postgres)(?:\/|$))/;
 const SQL_HOMES = [
   /^[a-z]+\/store\/[a-z]+\.ts$/,
   /^base\/(execute|loop|pool)\.ts$/,
@@ -38,15 +24,21 @@ const TABLE_USE = /\b(?:from|into|update|join)\s+(\w+)/gi;
 const ZOD_MODES = ["strict", "strip", "passthrough", "loose", "catchall"];
 const DUPLICATE_MIN = 120;
 const WEB_BASE = ["contract", "id", "op", "refusals"];
+const LANE_BASE = /^@workdesk\/base\/(?:lane|routes|contract|id|refusals)$/;
 const NET_RULE = "the network is reached only from lanes/";
 const ACROSS = "a module reaches another only by @workdesk/<module>/contract or ops";
 
 const lineOf = (source, index) => source.slice(0, index).split("\n").length;
 const homed = (path, homes) => homes.some((home) => home.test(path));
 const moduleOf = (path) => path.split("/")[0];
+const literalText = (node) => {
+  const expression = node && ts.skipOuterExpressions(node);
+  return expression && ts.isStringLiteralLike(expression) ? expression.text : null;
+};
 
 export function checkSource(path, text) {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.ESNext, true);
+  const networkHome = homed(path, NETWORK_HOMES);
   const findings = [];
   const find = (node, rule) => findings.push({ path, line: lineOf(text, node.getStart(source)), rule });
   const imports = [];
@@ -83,7 +75,7 @@ export function checkSource(path, text) {
   }
 
   const networkCall = (node) => {
-    if (!homed(path, NETWORK_HOMES)) find(node, NET_RULE);
+    if (!networkHome) find(node, NET_RULE);
     const call = node.parent;
     if (!ts.isCallExpression(call) || call.expression !== node) {
       find(node, "fetch is called directly, never aliased");
@@ -126,24 +118,24 @@ export function checkSource(path, text) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       imports.push({ node, name: node.moduleSpecifier.text });
     }
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      const named = node.arguments[0];
-      if (named && ts.isStringLiteral(named)) imports.push({ node, name: named.text });
+    if (
+      ts.isExternalModuleReference(node) ||
+      (ts.isCallExpression(node) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(node.expression) && node.expression.text === "require")))
+    ) {
+      const name = literalText(ts.isExternalModuleReference(node) ? node.expression : node.arguments[0]);
+      if (name !== null) imports.push({ node, name });
       else find(node, "an import names its module as a literal");
     }
-    if (
-      ts.isIdentifier(node) &&
-      node.text === "fetch" &&
-      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
-    ) {
-      networkCall(node);
+    if (ts.isIdentifier(node)) {
+      if (node.text === "fetch" && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node))
+        networkCall(node);
+      if (!networkHome && NETWORK_GLOBALS.includes(node.text)) find(node, NET_RULE);
     }
     if (
-      ((ts.isPropertyAccessExpression(node) && node.name.text === "fetch") ||
-        (ts.isElementAccessExpression(node) &&
-          ts.isStringLiteralLike(node.argumentExpression) &&
-          node.argumentExpression.text === "fetch")) &&
-      NETWORK_GLOBALS.includes(node.expression.getText(source))
+      (ts.isPropertyAccessExpression(node) && node.name.text === "fetch") ||
+      (ts.isElementAccessExpression(node) && literalText(node.argumentExpression) === "fetch")
     ) {
       networkCall(node);
     }
@@ -188,8 +180,13 @@ export function checkSource(path, text) {
   visit(source);
 
   for (const { node, name } of imports) {
-    if (NETWORK.includes(name) && !homed(path, NETWORK_HOMES)) find(node, NET_RULE);
-    for (const rule of boundary(path, name)) find(node, rule);
+    const resolved = name.startsWith(".") ? posix.normalize(posix.join(posix.dirname(path), name)) : name;
+    if (
+      !networkHome &&
+      (NETWORK.includes(name.replace(/^node:/, "")) || /^(?:@workdesk\/)?base\/lane(?:\.[jt]s)?$/.test(resolved))
+    )
+      find(node, NET_RULE);
+    for (const rule of boundary(path, name, resolved)) find(node, rule);
   }
   if (/^[a-z]+\/ops\/[a-z]+\.ts$/.test(path) && exports !== 1) {
     findings.push({ path, line: 1, rule: "an operation file has one export" });
@@ -230,15 +227,15 @@ function tablesOf(sql) {
   return [...sql.matchAll(TABLE_USE)].map((m) => m[1]);
 }
 
-function boundary(path, name) {
+function boundary(path, name, resolved) {
   const module = moduleOf(path);
-  const resolved = name.startsWith(".") ? posix.normalize(posix.join(posix.dirname(path), name)) : name;
-  const target = resolved.match(/^@workdesk\/([a-z]+)\/(.+)$/) ?? resolved.match(/^([a-z]+)\/(.+)\.ts$/);
+  if (/\/lanes\//.test(path)) {
+    const ownContract = resolved === `@workdesk/${module}/contract` || resolved === `${module}/contract.ts`;
+    return LANE_BASE.test(name) || ownContract ? [] : ["a lane imports only lane helpers and its own contract"];
+  }
   if (/\/test\//.test(path) && resolved.includes("/store/"))
     return ["a test imports no store/: it reads rows through world"];
-  if (/\/lanes\//.test(path) && (resolved.includes("/store/") || DATABASE_IMPORT.test(resolved))) {
-    return ["a lane has no database: it takes a plan and answers"];
-  }
+  const target = resolved.match(/^@workdesk\/([a-z]+)\/(.+)$/) ?? resolved.match(/^([a-z]+)\/(.+)\.ts$/);
   if (!target) return resolved.startsWith("../") || resolved.startsWith("apps/") ? [ACROSS] : [];
   const [, other, file] = target;
   if (name.startsWith(".")) return other === module ? [] : [ACROSS];

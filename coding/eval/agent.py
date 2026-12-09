@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -184,6 +185,8 @@ def run_task(task: dict, provider: Provider, *, allow_unsandboxed_local_smoke: b
                 if response.finish_reason in ("length", "max_tokens", "model_context_window_exceeded"):
                     raise ModelLimitError("provider generation limit reached")
                 return response, turn
+            except CancelledError:
+                raise
             except Exception as exc:
                 exc.turns, exc.diff = turns, working_diff(repo, pristine)
                 raise

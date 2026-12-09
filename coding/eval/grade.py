@@ -93,8 +93,10 @@ def _paths(root: Path) -> set[str]:
 
 
 def _state(path: Path, root: Path | None = None):
-    if root is not None and not path.parent.resolve().is_relative_to(root.resolve()):
-        return ("escaped",)
+    if root is not None:
+        for parent in reversed(path.relative_to(root).parents):
+            if (root / parent).is_symlink():
+                return ("linked_parent",)
     if path.is_symlink():
         return ("link", os.readlink(path))
     if path.is_file():
@@ -110,6 +112,8 @@ def _remove(path: Path) -> None:
 
 
 def _copy(source: Path, target: Path, root: Path, *, tree: bool = False) -> None:
+    if not source.is_symlink() and not (source.is_dir() if tree else source.is_file()):
+        return
     # Never traverse a model-created symlink while restoring trusted fixtures.
     for parent in reversed(target.relative_to(root).parents):
         folder = root / parent
@@ -117,11 +121,11 @@ def _copy(source: Path, target: Path, root: Path, *, tree: bool = False) -> None
             _remove(folder)
         folder.mkdir(exist_ok=True)
     _remove(target)
-    if tree:
-        shutil.copytree(source, target, symlinks=True)
-    elif source.is_symlink():
+    if source.is_symlink():
         target.symlink_to(os.readlink(source))
-    elif source.is_file():
+    elif tree:
+        shutil.copytree(source, target, symlinks=True)
+    else:
         shutil.copy2(source, target)
 
 
@@ -167,7 +171,13 @@ class Snapshot:
         )
         if ignored.returncode not in (0, 1):
             raise RuntimeError("pristine ignore evaluation failed")
-        return paths - (set(ignored.stdout.split("\0")) - self.paths)
+        return paths - {name for name in ignored.stdout.split("\0")
+                        if name not in self.paths and not is_protected(name)}
+
+    def submission_paths(self, repo: Path, paths: set[str]) -> set[str]:
+        # Only symlinks from the trusted archive may enter the diff or grading tree.
+        return {name for name in paths if not (repo / name).is_symlink()
+                or (name in self.paths and _state(repo / name) == _state(self.root / name))}
 
     def changes(self, repo: Path) -> set[str]:
         return {name for name in self.paths | self.current_paths(repo)
@@ -177,7 +187,8 @@ class Snapshot:
         # Neither the worktree's Git config nor ignore/attributes files enter this Git invocation.
         with tempfile.TemporaryDirectory(prefix="squirtle-diff-") as name:
             root = Path(name)
-            for label, source, paths in (("a", self.root, self.paths), ("b", repo, self.current_paths(repo))):
+            submitted = self.submission_paths(repo, self.current_paths(repo))
+            for label, source, paths in (("a", self.root, self.paths), ("b", repo, submitted)):
                 (root / label).mkdir()
                 for path in sorted(paths):
                     _copy(source / path, root / label / path, root / label)
@@ -200,11 +211,14 @@ def is_test(path: str) -> bool:
 
 def is_protected(path: str) -> bool:
     name = Path(path).name
-    return is_test(path) or path.startswith("style/") or any(fnmatch.fnmatch(name, pattern) for pattern in (
-        "tsconfig*.json", "package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
-        "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.*", "knip.*", ".oxfmtrc*",
-        "*.config.*", ".gitignore", ".gitattributes", ".oxlintrc*",
-    )) or bool(re.search(r"(?i)(?:setup[._-]?tests?|(?:tests?|jest|vitest)[._-]?setup)", name))
+    return (is_test(path) or path.startswith("style/")
+            or name in {"package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
+                        "pnpm-workspace.yaml", "pnpm-workspace.yml", ".npmrc", ".gitignore", ".gitattributes",
+                        ".oxlintignore", ".oxfmtignore", ".prettierignore", ".eslintignore"}
+            or any(fnmatch.fnmatchcase(name, pattern) for pattern in (
+                "tsconfig*.json", "jsconfig*.json", "*.config.*", "vitest.workspace.*", ".pnpmfile.*",
+                "knip.*", ".knip.*", ".oxfmtrc*", ".oxlintrc*", ".eslintrc*", ".prettierrc*", "biome.json*",
+            )) or bool(re.search(r"(?i)(?:setup[._-]?tests?|(?:tests?|jest|vitest)[._-]?setup)", name)))
 
 
 def _changed_lines(diff: str) -> tuple[str, str, list[str], int]:
@@ -341,10 +355,13 @@ def grade(
     # Materialize only audited paths. Ignored artifacts and agent Git metadata never reach the verifier.
     with tempfile.TemporaryDirectory(prefix="squirtle-grade-") as directory:
         clean = Path(directory)
-        for name in sorted(pristine.paths | pristine.current_paths(repo)):
-            source = pristine.root if name in protected else repo
-            if (source / name).parent.resolve().is_relative_to(source.resolve()):
-                _copy(source / name, clean / name, clean)
+        restored = protected & pristine.paths
+        submitted = pristine.submission_paths(repo, pristine.current_paths(repo) - protected)
+        for name in sorted(submitted):
+            if not any(str(parent) in restored for parent in Path(name).parents):
+                _copy(repo / name, clean / name, clean)
+        for name in sorted(restored):
+            _copy(pristine.root / name, clean / name, clean)
         pristine.copy_dependencies(clean)
         tsc = command(clean, tsc_command, timeout, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke)
         tests = command(clean, test_command, timeout, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke)

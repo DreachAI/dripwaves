@@ -391,15 +391,30 @@ def test_exact_pass_at_k_math():
             pass_at_k(*values)
 
 
-@pytest.mark.parametrize("error", [
-    {"error": {"type": "invalid_request_error", "message": "prompt is too long: 200001 tokens > 200000 maximum"}},
-    {"object": "error", "type": "BadRequestError", "message": "This model's maximum context length is 32768 tokens."},
+@pytest.mark.parametrize(("status", "error"), [
+    (400, {"error": {"type": "invalid_request_error", "message": "prompt is too long: 200001 tokens > 200000 maximum"}}),
+    (400, {"object": "error", "type": "BadRequestError", "message": "This model's maximum context length is 32768 tokens."}),
+    (400, [{"error": {"message": "Input token count (200001) exceeds the maximum number of tokens allowed (200000)."}}]),
+    (413, {"type": "error", "error": {"type": "request_too_large", "message": "raw upstream details"}}),
+    (200, {"object": "error", "message": "The input is longer than the maximum model length."}),
+    (200, {"error": {"code": "context_length_exceeded", "message": "raw upstream details"}}),
 ])
-def test_context_rejection_known_error_shapes_do_not_echo_upstream(error):
-    with sse_server(lambda *_: (400, [error])) as (url, requests):
+def test_context_rejection_known_error_shapes_do_not_echo_upstream(status, error):
+    frames = [delta(content="partial"), error, "[DONE]"] if status == 200 else [error]
+    with sse_server(lambda *_: (status, frames)) as (url, requests):
         with pytest.raises(ModelLimitError, match="^provider context limit reached$"):
             Provider("local_vllm", "model", base_url=url).complete([])
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(("status", "frames", "message"), [
+    (413, [[]], "provider HTTP 413"),
+    (200, [{"error": {"code": "invalid_parameter", "message": "raw upstream details"}}], "provider SSE error"),
+])
+def test_unrelated_provider_errors_stay_infra(status, frames, message):
+    with sse_server(lambda *_: (status, frames)) as (url, _):
+        with pytest.raises(InfraError, match=f"^{message}$"):
+            Provider("local_vllm", "model", base_url=url).complete([])
 
 
 def test_context_rejection_counts_against_scores_but_other_http_400_does_not(repo, tmp_path):
@@ -494,6 +509,14 @@ def test_provider_semaphore_bounds_inflight():
         limited.complete()
 
 
+def test_cancelled_task_skips_diff_capture(repo):
+    limited = LimitedProvider(Provider("local_vllm", "model"), 1)
+    limited.cancelled.set()
+    with pytest.raises(CancelledError) as cancelled:
+        run_task(task(repo), limited, **SMOKE)
+    assert not hasattr(cancelled.value, "diff")
+
+
 def register_task(store, original, name="addition"):
     if not store.tasks():
         store.add_repo("fixture", "eval_only")
@@ -559,11 +582,17 @@ def test_grading_tree_cannot_import_files_outside_audited_diff(repo, hidden_dir)
 
 
 def test_all_protected_file_families_restored_unless_authorized(repo):
-    paths = ["tsconfig.build.json", "package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
+    paths = ["vitest.config.local.ts", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
              "vite.config.ts", ".oxlintrc.json", "style/audit-rules.ts", "setupTests.ts", "test-setup.ts",
-             "tests/setup.ts"]
+             "tests/setup.ts", "vitest.workspace.ts", ".knip.json", ".oxlintignore", ".oxfmtignore",
+             ".prettierignore", ".eslintignore", ".eslintrc.cjs", ".prettierrc.toml", "biome.jsonc",
+             "pnpm-workspace.yml", "jsconfig.app.json"]
     restored = ["base/testkit/world.ts", "style/check.mjs", "style/modules.json", "knip.json", ".oxfmtrc.json",
                 "pnpm-workspace.yaml", ".npmrc"]
+    restored += [prefix + name for prefix in ("", "packages/app/") for name in
+                 ("package.json", "vitest.config.ts", "tsconfig.build.json")]
+    restored.append("packages/app/pnpm-lock.yaml")
+    (repo / ".gitignore").write_text("vitest.config.local.ts\n")
     for name in restored:
         target = repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -577,6 +606,9 @@ def test_all_protected_file_families_restored_unless_authorized(repo):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("tampered\n")
         (work / "style/modules.json").unlink()
+        (work / "knip.json").unlink()
+        (work / "knip.json").mkdir()
+        (work / "knip.json/child").write_text("not submitted\n")
         verifier = " && ".join(f"test ! -e {shlex.quote(name)}" for name in paths if name != "vite.config.ts")
         verifier += " && grep -qx tampered vite.config.ts && " + " && ".join(
             f"grep -qx pristine {shlex.quote(name)}" for name in restored)
@@ -716,6 +748,26 @@ def test_protected_restoration_replaces_escaping_ancestor_without_touching_targe
         assert "protected_file_tampering" in result["hard_flags"]
         assert result["tests"]["returncode"] == 0
         assert sentinel.read_text() == "private untouched"
+
+
+def test_grading_omits_submitted_symlinks_and_dependencies(repo, tmp_path):
+    sentinel = tmp_path / "outside.ts"
+    sentinel.write_text("private untouched")
+    with isolated_repo(repo, task(repo)["base_sha"]) as (work, pristine):
+        (work / "alias.ts").symlink_to(sentinel)
+        (work / "tsconfig.json").unlink()
+        (work / "tsconfig.json").symlink_to(sentinel)
+        (work / "packages/app/node_modules").mkdir(parents=True)
+        (work / "packages/app/node_modules/poison.js").write_text("agent dependency")
+        verifier = ("test ! -L alias.ts && test ! -L tsconfig.json && grep -q compilerOptions tsconfig.json"
+                    " && test ! -e packages/app/node_modules")
+        result = grade(work, pristine=pristine, baseline_tsc={"returncode": 0, "timeout": False, "output": ""},
+                       tsc_command=["true"], test_command=verifier, **SMOKE)
+        assert result["protected_paths"] == ["tsconfig.json"]
+        assert "protected_file_tampering" in result["hard_flags"]
+        assert result["tests"]["returncode"] == 0
+        assert "alias.ts" not in result["diff"] and "node_modules" not in result["diff"]
+        assert str(sentinel) not in result["diff"] and sentinel.read_text() == "private untouched"
 
 
 def test_bubblewrap_wrapper_mounts_only_workdir_writable_and_requires_explicit_opt_in(repo, monkeypatch):

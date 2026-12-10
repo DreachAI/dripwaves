@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drip Cmd+K Palette — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+    }
+    .page-shell {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .trigger {
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      cursor: pointer;
+    }
+    /* BUG 1: Fixed 720px width overflows 390px mobile viewport */
+    .cmdk-dialog {
+      margin-top: 20px;
+      width: 720px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .cmdk-input {
+      width: 100%;
+      padding: 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .cmdk-item {
+      padding: 8px 10px;
+      background: #ffffff;
+      color: #0f172a;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main class="page-shell">
+    <h1>Drip Workspace</h1>
+    <button type="button" class="trigger" data-testid="cmdk-trigger">Open Command Palette (⌘K)</button>
+    <p>Last executed: <strong data-testid="last-command">None</strong></p>
+
+    <!-- BUG 2: Always open, no grouping semantics, no keyboard navigation, no fuzzy search, no active highlight -->
+    <div class="cmdk-dialog" data-testid="cmdk-dialog">
+      <input class="cmdk-input" data-testid="cmdk-input" placeholder="Search commands..." />
+      <div data-testid="cmdk-list">
+        <div class="cmdk-item" data-testid="cmdk-item">New Candidate</div>
+        <div class="cmdk-item" data-testid="cmdk-item">Pipeline Board</div>
+      </div>
+    </div>
+  </main>
+  <script type="module">
+    // BUG 3: Missing shortcut, filtering, keyboard navigation, and execute handlers
+  </script>
+</body>
+</html>

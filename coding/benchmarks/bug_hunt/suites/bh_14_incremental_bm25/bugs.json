@@ -1,0 +1,33 @@
+[
+  {
+    "bug_id": "reingest-tombstone", "file": "src/corpus.ts", "line_range": [53, 57],
+    "severity": "high", "category": "index lifecycle", "title": "Re-indexed document retains its tombstone",
+    "keywords": ["tombstone", "re-indexed", "reingest", "undelete", "previously deleted"],
+    "explanation": "An update rebuilds the vector and adds its statistics but never removes the marker hiding it from the active corpus."
+  },
+  {
+    "bug_id": "delete-document-frequency", "file": "src/corpus.ts", "line_range": [63, 66],
+    "severity": "high", "category": "ranking", "title": "Deletion leaves stale document frequency counts",
+    "keywords": ["document frequency", "idf", "stale df", "decrement counts", "frequency counts"],
+    "explanation": "Deletion removes the document and token count from totals but leaves its terms counted in document frequencies, skewing inverse document frequency."
+  },
+  {
+    "bug_id": "or-facet", "file": "src/search.ts", "line_range": [57, 61],
+    "severity": "high", "category": "query logic", "title": "OR applies the catalog facet only to the first term",
+    "keywords": ["first term", "second branch", "or filter", "category facet", "facet only"],
+    "explanation": "A product that matches a later query term is returned regardless of the requested product category or availability."
+  },
+  {
+    "bug_id": "empty-query-score", "file": "src/search.ts", "line_range": [53, 56],
+    "related_locations": [{"file": "src/search.ts", "line_range": [74, 76]}],
+    "severity": "medium", "category": "arithmetic", "title": "Empty queries return products scored NaN",
+    "keywords": ["empty queries", "empty query", "nan", "zero terms", "whitespace", "division by zero"],
+    "explanation": "A query that yields no terms matches all faceted products and uses zero as the denominator when averaging term scores."
+  },
+  {
+    "bug_id": "deterministic-tie", "file": "src/search.ts", "line_range": [49, 51],
+    "severity": "medium", "category": "ordering", "title": "Tied top-K results depend on insertion order",
+    "keywords": ["insertion order", "top k", "tie-breaker", "equal scores", "document id"],
+    "explanation": "The comparator only sorts by score, so replaying equivalent documents in a different order changes which tied rows appear at the page boundary."
+  }
+]

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Confirmation Modal — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+      min-height: 1800px;
+    }
+    .shell { max-width: 720px; margin: 0 auto; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.4);
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 20px;
+      width: 480px;
+      max-width: 92vw;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <h1>Archive Candidate Slate</h1>
+    <button type="button" data-testid="bg-btn-1">Background Action 1</button>
+    <button type="button" data-testid="open-modal">Archive 14 Candidates</button>
+    <button type="button" data-testid="bg-btn-2">Background Action 2</button>
+    <p>Outcome: <strong data-testid="modal-result">Pending</strong></p>
+  </main>
+
+  <!-- BUG: Missing focus trap, missing Escape close, missing backdrop dismiss, missing body scroll lock -->
+  <div class="modal-backdrop" data-testid="modal-backdrop">
+    <div class="modal-dialog" data-testid="modal-dialog">
+      <h2>Confirm Archive</h2>
+      <p>Are you sure you want to archive 14 candidates?</p>
+      <button type="button" data-testid="modal-cancel">Cancel</button>
+      <button type="button" data-testid="modal-confirm">Archive</button>
+    </div>
+  </div>
+
+  <script type="module">
+    const backdrop = document.querySelector('[data-testid="modal-backdrop"]');
+    document.querySelector('[data-testid="open-modal"]')?.addEventListener('click', () => {
+      backdrop?.classList.add('open');
+    });
+    document.querySelector('[data-testid="modal-cancel"]')?.addEventListener('click', () => {
+      backdrop?.classList.remove('open');
+    });
+  </script>
+</body>
+</html>

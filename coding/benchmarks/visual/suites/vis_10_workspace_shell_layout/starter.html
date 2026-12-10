@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workspace App Shell — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    /* BUG 1: Absolute sidebar overlaps breadcrumb and main split pane */
+    .sidebar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 260px;
+      height: 100vh;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 16px;
+    }
+    .topbar {
+      padding: 12px 16px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    /* BUG 2: Fixed 1200px split overflows 390px mobile and overlaps sidebar */
+    .main-split {
+      display: flex;
+      width: 1200px;
+      padding: 16px;
+      gap: 12px;
+    }
+    .list-pane, .detail-pane {
+      flex: 1;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      padding: 16px;
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar" data-testid="sidebar">
+    <button type="button" data-testid="sidebar-toggle">Collapse</button>
+    <nav>
+      <button type="button" data-testid="nav-item" data-section="Pipeline">Pipeline</button>
+      <button type="button" data-testid="nav-item" data-section="Candidates">Candidates</button>
+      <button type="button" data-testid="nav-item" data-section="Campaigns">Campaigns</button>
+    </nav>
+  </aside>
+  <header class="topbar" data-testid="breadcrumb-bar">
+    <span>Workspace / </span><strong data-testid="breadcrumb-current">Pipeline</strong>
+  </header>
+  <main class="main-split" data-testid="main-split">
+    <section class="list-pane" data-testid="list-pane">
+      <button type="button" data-testid="list-item">Maya Lin</button>
+      <button type="button" data-testid="list-item">Devon Brooks</button>
+    </section>
+    <section class="detail-pane" data-testid="detail-pane">
+      <h2 data-testid="detail-title">Maya Lin</h2>
+      <!-- BUG 3: Dead buttons with no handlers, missing mobile drawer -->
+      <button type="button" data-testid="action-advance">Advance Stage</button>
+      <button type="button" data-testid="action-note">Add Note</button>
+    </section>
+  </main>
+  <script type="module"></script>
+</body>
+</html>

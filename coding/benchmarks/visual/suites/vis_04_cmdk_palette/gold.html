@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drip Cmd+K Palette — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      min-height: 100vh;
+      padding: 24px 16px;
+    }
+    .page-shell {
+      max-width: 960px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    .brand {
+      font-size: 16px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #1e293b;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .kbd {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #334155;
+    }
+    .status-card {
+      margin-top: 16px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px 18px;
+      font-size: 14px;
+      color: #334155;
+    }
+
+    .cmdk-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 72px 12px 24px;
+      z-index: 50;
+    }
+    .cmdk-backdrop[hidden] {
+      display: none;
+    }
+    .cmdk-dialog {
+      width: 100%;
+      max-width: 580px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 14px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 104px);
+    }
+    .cmdk-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .cmdk-input {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      outline: none;
+      font-size: 15px;
+      color: #0f172a;
+      background: transparent;
+    }
+    .cmdk-list {
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .cmdk-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .cmdk-group-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #475569;
+      padding: 4px 10px;
+    }
+    .cmdk-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 10px;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #0f172a;
+      cursor: pointer;
+      font-size: 14px;
+      border: 1px solid transparent;
+    }
+    .cmdk-item[aria-selected="true"] {
+      background: #dbeafe;
+      border-color: #93c5fd;
+      color: #1e3a8a;
+    }
+    .cmdk-item-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .cmdk-item-title {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cmdk-item-hint {
+      font-size: 12px;
+      color: #475569;
+    }
+    .cmdk-item[aria-selected="true"] .cmdk-item-hint {
+      color: #1e40af;
+    }
+    .cmdk-empty {
+      padding: 24px 12px;
+      text-align: center;
+      font-size: 14px;
+      color: #475569;
+    }
+    .cmdk-footer {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 8px 14px;
+      border-top: 1px solid #e2e8f0;
+      background: #f8fafc;
+      font-size: 12px;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <main class="page-shell">
+    <header class="topbar">
+      <div class="brand">Drip Recruiting Workspace</div>
+      <button type="button" class="trigger" data-testid="cmdk-trigger" aria-haspopup="dialog" aria-expanded="false">
+        <span>Jump to command...</span>
+        <span class="kbd">⌘K</span>
+      </button>
+    </header>
+
+    <section class="status-card">
+      Last executed command: <strong data-testid="last-command">None</strong>
+    </section>
+  </main>
+
+  <div class="cmdk-backdrop" data-testid="cmdk-backdrop" hidden>
+    <div
+      class="cmdk-dialog"
+      data-testid="cmdk-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+    >
+      <div class="cmdk-header">
+        <input
+          type="text"
+          class="cmdk-input"
+          data-testid="cmdk-input"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="cmdk-listbox"
+          aria-autocomplete="list"
+          placeholder="Type a command or page name..."
+        />
+        <span class="kbd">Esc</span>
+      </div>
+      <div id="cmdk-listbox" class="cmdk-list" data-testid="cmdk-list" role="listbox"></div>
+      <div class="cmdk-footer">
+        <span>↑↓ Navigate</span>
+        <span>↵ Run</span>
+        <span>Esc Close</span>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    // @ts-check
+    /** @typedef {{ id: string; group: 'actions' | 'pages'; title: string; hint: string; shortcut: string; keywords: string }} Command */
+
+    /** @type {Command[]} */
+    const COMMANDS = [
+      { id: 'act-new-cand', group: 'actions', title: 'Add Candidate to Pipeline', hint: 'Create profile & assign role', shortcut: 'N', keywords: 'create recruit person' },
+      { id: 'act-invite', group: 'actions', title: 'Invite Hiring Manager', hint: 'Send workspace invitation', shortcut: 'I', keywords: 'member teammate email' },
+      { id: 'act-outreach', group: 'actions', title: 'Compose Outreach Sequence', hint: 'Draft personalized campaign', shortcut: 'O', keywords: 'message campaign email' },
+      { id: 'act-export', group: 'actions', title: 'Export Shortlist CSV', hint: 'Download filtered candidates', shortcut: 'E', keywords: 'download report' },
+      { id: 'page-pipeline', group: 'pages', title: 'Pipeline Board', hint: 'Kanban stage overview', shortcut: 'G P', keywords: 'kanban board stages' },
+      { id: 'page-candidates', group: 'pages', title: 'Candidates Directory', hint: 'Search all 4,200 profiles', shortcut: 'G C', keywords: 'table people directory' },
+      { id: 'page-alerts', group: 'pages', title: 'Alerts & Settings', hint: 'Notification rules & preferences', shortcut: 'G S', keywords: 'preferences config' },
+      { id: 'page-analytics', group: 'pages', title: 'Sourcing Analytics', hint: 'Conversion & velocity metrics', shortcut: 'G A', keywords: 'metrics kpi dashboard' },
+    ];
+
+    const trigger = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="cmdk-trigger"]'));
+    const backdrop = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="cmdk-backdrop"]'));
+    const input = /** @type {HTMLInputElement | null} */ (document.querySelector('[data-testid="cmdk-input"]'));
+    const listEl = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="cmdk-list"]'));
+    const lastCmd = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="last-command"]'));
+
+    let isOpen = false;
+    let activeIndex = 0;
+    /** @type {Command[]} */
+    let filtered = [...COMMANDS];
+
+    /**
+     * Fuzzy subsequence scorer: matches contiguous substrings highest, then ordered chars.
+     * @param {string} query
+     * @param {Command} cmd
+     * @returns {number}
+     */
+    function fuzzyScore(query, cmd) {
+      const q = query.trim().toLowerCase();
+      if (!q) return 1;
+      const hay = `${cmd.title} ${cmd.hint} ${cmd.keywords}`.toLowerCase();
+      const idx = hay.indexOf(q);
+      if (idx !== -1) return 100 - idx;
+      let qi = 0;
+      let score = 0;
+      let streak = 0;
+      for (let i = 0; i < hay.length && qi < q.length; i++) {
+        if (hay[i] === q[qi]) {
+          qi++;
+          streak++;
+          score += 5 + streak * 2;
+        } else {
+          streak = 0;
+        }
+      }
+      return qi === q.length ? score : 0;
+    }
+
+    function renderList() {
+      if (!listEl || !input) return;
+      const q = input.value;
+      filtered = COMMANDS
+        .map((cmd) => ({ cmd, score: fuzzyScore(q, cmd) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.cmd);
+
+      if (activeIndex >= filtered.length) activeIndex = 0;
+      if (activeIndex < 0) activeIndex = Math.max(0, filtered.length - 1);
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="cmdk-empty" data-testid="cmdk-empty">No commands match "${q.replace(/</g, '&lt;')}"</div>`;
+        input.removeAttribute('aria-activedescendant');
+        return;
+      }
+
+      const actions = filtered.filter((c) => c.group === 'actions');
+      const pages = filtered.filter((c) => c.group === 'pages');
+      const ordered = [...actions, ...pages];
+      filtered = ordered;
+      if (activeIndex >= filtered.length) activeIndex = 0;
+
+      /** @param {'actions' | 'pages'} groupKey @param {string} title @param {Command[]} items */
+      const renderGroup = (groupKey, title, items) => {
+        if (items.length === 0) return '';
+        const rows = items.map((cmd) => {
+          const idx = filtered.indexOf(cmd);
+          const selected = idx === activeIndex;
+          return `
+            <div
+              id="opt-${cmd.id}"
+              class="cmdk-item"
+              data-testid="cmdk-item"
+              data-cmd-id="${cmd.id}"
+              data-index="${idx}"
+              role="option"
+              aria-selected="${selected ? 'true' : 'false'}"
+            >
+              <div class="cmdk-item-main">
+                <span class="cmdk-item-title">${cmd.title}</span>
+                <span class="cmdk-item-hint">${cmd.hint}</span>
+              </div>
+              <span class="kbd">${cmd.shortcut}</span>
+            </div>`;
+        }).join('');
+        return `
+          <div class="cmdk-group" data-testid="cmdk-group" data-group="${groupKey}" role="group" aria-label="${title}">
+            <div class="cmdk-group-label">${title}</div>
+            ${rows}
+          </div>`;
+      };
+
+      listEl.innerHTML =
+        renderGroup('actions', 'Actions', actions) +
+        renderGroup('pages', 'Pages', pages);
+
+      const activeCmd = filtered[activeIndex];
+      if (activeCmd) {
+        input.setAttribute('aria-activedescendant', `opt-${activeCmd.id}`);
+        const activeEl = listEl.querySelector(`#opt-${activeCmd.id}`);
+        if (activeEl instanceof HTMLElement) activeEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    function openPalette() {
+      if (!backdrop || !input || !trigger) return;
+      isOpen = true;
+      activeIndex = 0;
+      input.value = '';
+      backdrop.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      renderList();
+      input.focus();
+    }
+
+    function closePalette() {
+      if (!backdrop || !trigger) return;
+      isOpen = false;
+      backdrop.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.focus();
+    }
+
+    /** @param {Command | undefined} cmd */
+    function runCommand(cmd) {
+      if (!cmd) return;
+      if (lastCmd) lastCmd.textContent = cmd.title;
+      closePalette();
+    }
+
+    trigger?.addEventListener('click', () => openPalette());
+    backdrop?.addEventListener('click', (e) => {
+      if (e.target === backdrop) closePalette();
+    });
+
+    input?.addEventListener('input', () => {
+      activeIndex = 0;
+      renderList();
+    });
+
+    listEl?.addEventListener('click', (e) => {
+      const target = e.target instanceof Element ? e.target.closest('[data-testid="cmdk-item"]') : null;
+      if (!(target instanceof HTMLElement)) return;
+      const idx = Number(target.dataset.index);
+      if (!Number.isNaN(idx)) runCommand(filtered[idx]);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (isOpen) closePalette();
+        else openPalette();
+        return;
+      }
+      if (!isOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closePalette();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (filtered.length > 0) {
+          activeIndex = (activeIndex + 1) % filtered.length;
+          renderList();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (filtered.length > 0) {
+          activeIndex = (activeIndex - 1 + filtered.length) % filtered.length;
+          renderList();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        runCommand(filtered[activeIndex]);
+      }
+    });
+  </script>
+</body>
+</html>

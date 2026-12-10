@@ -1,0 +1,20 @@
+[
+  {
+    "bug_id": "receipt-namespace", "file": "src/ledger.ts", "line_range": [60, 63],
+    "severity": "high", "category": "accounting", "title": "Shared receipt key space suppresses usage charges",
+    "keywords": ["shared receipt", "same key space", "receipt namespace", "command receipt", "suppresses usage"],
+    "explanation": "Command and usage entries share a request-key index. A command receipt returned as a replay skips the new usage posting."
+  },
+  {
+    "bug_id": "blank-request-key", "file": "src/ledger.ts", "line_range": [60, 67],
+    "severity": "high", "category": "idempotency", "title": "Blank request keys are deduplicated instead of treated as absent",
+    "keywords": ["blank request keys", "empty key", "whitespace key", "blank idempotency", "unkeyed"],
+    "explanation": "Blank keys are added to the receipt index, so two otherwise unrelated unkeyed calls collapse into one entry."
+  },
+  {
+    "bug_id": "mutable-replay", "file": "src/ledger.ts", "line_range": [62, 64],
+    "severity": "medium", "category": "aliasing", "title": "Replay hands out a live journal object",
+    "keywords": ["live journal", "defensive copy", "mutable reference", "leaks reference", "replay aliases"],
+    "explanation": "Only the creation and history paths return a defensive copy. A caller can accidentally mutate the stored receipt via the object returned by replay."
+  }
+]

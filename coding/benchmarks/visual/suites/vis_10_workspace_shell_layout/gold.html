@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workspace App Shell — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    .app-shell {
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      min-height: 100vh;
+      width: 100%;
+      transition: grid-template-columns 0.15s ease;
+    }
+    .app-shell.collapsed {
+      grid-template-columns: 72px minmax(0, 1fr);
+    }
+
+    .sidebar {
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      flex-direction: column;
+      padding: 14px 12px;
+      gap: 14px;
+      min-width: 0;
+      z-index: 40;
+    }
+    .sidebar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .brand {
+      font-size: 15px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .app-shell.collapsed .brand-text,
+    .app-shell.collapsed .nav-label {
+      display: none;
+    }
+    .icon-btn {
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #cbd5e1;
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .nav-item[aria-current="page"] {
+      background: #1d4ed8;
+      color: #ffffff;
+    }
+    .nav-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.14);
+      font-size: 12px;
+      font-weight: 700;
+      flex: 0 0 auto;
+    }
+
+    .content-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 100vh;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: #ffffff;
+      border-bottom: 1px solid #cbd5e1;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .mobile-menu-btn {
+      display: none;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .breadcrumb {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 14px;
+      color: #475569;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .breadcrumb strong { color: #0f172a; }
+    .drawer-close-btn { display: none; }
+
+    .main-split {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+      gap: 16px;
+      padding: 16px 18px;
+      min-width: 0;
+    }
+    .list-pane, .detail-pane {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 16px;
+      min-width: 0;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .pane-title {
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .item-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .list-item {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      width: 100%;
+      text-align: left;
+      padding: 11px 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      background: #ffffff;
+      color: #0f172a;
+      cursor: pointer;
+    }
+    .list-item[aria-selected="true"] {
+      background: #eff6ff;
+      border-color: #2563eb;
+    }
+    .item-name { font-size: 14px; font-weight: 600; }
+    .item-sub { font-size: 12px; color: #475569; }
+
+    .detail-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #e2e8f0;
+      margin-bottom: 14px;
+    }
+    .detail-title { margin: 0; font-size: 18px; font-weight: 700; }
+    .stage-pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #dbeafe;
+      color: #1e3a8a;
+    }
+    .detail-meta {
+      font-size: 14px;
+      color: #334155;
+      line-height: 1.5;
+      margin: 0 0 14px;
+    }
+    .detail-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+    }
+    .btn-primary {
+      background: #1d4ed8;
+      border-color: #1e40af;
+      color: #ffffff;
+    }
+    .notes-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: #334155;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .drawer-backdrop {
+      display: none;
+    }
+
+    @media (max-width: 860px) {
+      .app-shell,
+      .app-shell.collapsed {
+        grid-template-columns: 1fr;
+      }
+      .mobile-menu-btn { display: inline-flex; align-items: center; }
+      .desktop-collapse-btn { display: none; }
+      .drawer-close-btn { display: inline-flex; }
+      .sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 260px;
+        transform: translateX(-105%);
+        transition: transform 0.16s ease;
+        z-index: 60;
+      }
+      .sidebar.drawer-open {
+        transform: translateX(0);
+      }
+      .drawer-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.48);
+        z-index: 50;
+      }
+      .drawer-backdrop.open { display: block; }
+      .main-split {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell" data-testid="app-shell">
+    <div class="drawer-backdrop" data-testid="drawer-backdrop"></div>
+
+    <aside class="sidebar" data-testid="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-head">
+        <span class="brand"><span class="brand-text">Drip ATS</span></span>
+        <button
+          type="button"
+          class="icon-btn desktop-collapse-btn"
+          data-testid="sidebar-toggle"
+          aria-expanded="true"
+          aria-label="Toggle sidebar"
+        >«</button>
+        <button
+          type="button"
+          class="icon-btn drawer-close-btn"
+          data-testid="drawer-close"
+          aria-label="Close navigation drawer"
+        >×</button>
+      </div>
+      <nav class="nav-list">
+        <button type="button" class="nav-item" data-testid="nav-item" data-section="Pipeline" aria-current="page">
+          <span class="nav-badge" aria-hidden="true">P</span>
+          <span class="nav-label">Pipeline</span>
+        </button>
+        <button type="button" class="nav-item" data-testid="nav-item" data-section="Candidates" aria-current="false">
+          <span class="nav-badge" aria-hidden="true">C</span>
+          <span class="nav-label">Candidates</span>
+        </button>
+        <button type="button" class="nav-item" data-testid="nav-item" data-section="Campaigns" aria-current="false">
+          <span class="nav-badge" aria-hidden="true">M</span>
+          <span class="nav-label">Campaigns</span>
+        </button>
+      </nav>
+    </aside>
+
+    <div class="content-col">
+      <header class="topbar" data-testid="breadcrumb-bar">
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="mobile-menu-btn"
+            data-testid="mobile-drawer-toggle"
+            aria-expanded="false"
+            aria-label="Open menu"
+          >☰ Menu</button>
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <span>Workspace</span>
+            <span aria-hidden="true">/</span>
+            <strong data-testid="breadcrumb-current">Pipeline</strong>
+          </nav>
+        </div>
+        <span data-testid="activity-status" style="font-size:12px;color:#334155;">3 active records</span>
+      </header>
+
+      <main class="main-split" data-testid="main-split">
+        <section class="list-pane" data-testid="list-pane" aria-label="Records list">
+          <h2 class="pane-title" data-testid="list-heading">Pipeline Queue</h2>
+          <div class="item-stack" data-testid="item-stack"></div>
+        </section>
+
+        <section class="detail-pane" data-testid="detail-pane" aria-label="Record details">
+          <div class="detail-head">
+            <h2 class="detail-title" data-testid="detail-title">Maya Lin</h2>
+            <span class="stage-pill" data-testid="detail-stage">Phone Screen</span>
+          </div>
+          <p class="detail-meta" data-testid="detail-meta"></p>
+          <div class="detail-actions">
+            <button type="button" class="btn btn-primary" data-testid="action-advance">Advance Stage</button>
+            <button type="button" class="btn" data-testid="action-note">Add Review Note</button>
+          </div>
+          <ul class="notes-list" data-testid="detail-notes"></ul>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script type="module">
+    // @ts-check
+    /** @typedef {{ id: string; name: string; role: string; stageIdx: number; summary: string; notes: string[] }} RecordItem */
+
+    const STAGES = ['Sourced', 'Phone Screen', 'Onsite', 'Offer'];
+
+    /** @type {RecordItem[]} */
+    const records = [
+      { id: 'r1', name: 'Maya Lin', role: 'Staff Systems Engineer', stageIdx: 1, summary: '10y distributed storage & Rust/TypeScript infra. Strong architecture screen.', notes: ['Strong distributed consensus background.'] },
+      { id: 'r2', name: 'Devon Brooks', role: 'Founding ML Engineer', stageIdx: 0, summary: 'Built post-training eval harnesses & CUDA inference stacks.', notes: ['Published RLVR benchmark suite.'] },
+      { id: 'r3', name: 'Priya Patel', role: 'Principal Frontend Engineer', stageIdx: 2, summary: 'Led design system and dense data table architecture.', notes: ['Aced accessibility & performance deep-dive.'] },
+    ];
+
+    let activeSection = 'Pipeline';
+    let selectedId = 'r1';
+    let sidebarCollapsed = false;
+    let drawerOpen = false;
+
+    const appShell = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="app-shell"]'));
+    const sidebar = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="sidebar"]'));
+    const backdrop = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="drawer-backdrop"]'));
+    const sidebarToggle = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="sidebar-toggle"]'));
+    const mobileToggle = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="mobile-drawer-toggle"]'));
+    const drawerClose = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="drawer-close"]'));
+    const breadcrumbCurrent = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="breadcrumb-current"]'));
+    const listHeading = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="list-heading"]'));
+    const itemStack = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="item-stack"]'));
+    const detailTitle = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="detail-title"]'));
+    const detailStage = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="detail-stage"]'));
+    const detailMeta = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="detail-meta"]'));
+    const detailNotes = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="detail-notes"]'));
+    const navItems = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-testid="nav-item"]')]);
+
+    /** @param {boolean} open */
+    function setDrawer(open) {
+      drawerOpen = open;
+      sidebar?.classList.toggle('drawer-open', open);
+      backdrop?.classList.toggle('open', open);
+      mobileToggle?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function render() {
+      appShell?.classList.toggle('collapsed', sidebarCollapsed);
+      if (sidebarToggle) {
+        sidebarToggle.setAttribute('aria-expanded', sidebarCollapsed ? 'false' : 'true');
+        sidebarToggle.textContent = sidebarCollapsed ? '»' : '«';
+      }
+      if (breadcrumbCurrent) breadcrumbCurrent.textContent = activeSection;
+      if (listHeading) listHeading.textContent = `${activeSection} Queue`;
+      for (const nav of navItems) {
+        nav.setAttribute('aria-current', nav.dataset.section === activeSection ? 'page' : 'false');
+      }
+
+      if (itemStack) {
+        itemStack.innerHTML = records.map((r) => `
+          <button
+            type="button"
+            class="list-item"
+            data-testid="list-item"
+            data-id="${r.id}"
+            aria-selected="${r.id === selectedId ? 'true' : 'false'}"
+          >
+            <span class="item-name">${r.name}</span>
+            <span class="item-sub">${r.role} · ${STAGES[r.stageIdx]}</span>
+          </button>
+        `).join('');
+      }
+
+      const active = records.find((r) => r.id === selectedId) || records[0];
+      if (active) {
+        if (detailTitle) detailTitle.textContent = active.name;
+        if (detailStage) detailStage.textContent = STAGES[active.stageIdx];
+        if (detailMeta) detailMeta.textContent = `${active.role} — ${active.summary}`;
+        if (detailNotes) {
+          detailNotes.innerHTML = active.notes.map((n) => `<li data-testid="note-item">${n}</li>`).join('');
+        }
+      }
+    }
+
+    sidebarToggle?.addEventListener('click', () => {
+      sidebarCollapsed = !sidebarCollapsed;
+      render();
+    });
+    mobileToggle?.addEventListener('click', () => setDrawer(!drawerOpen));
+    drawerClose?.addEventListener('click', () => setDrawer(false));
+    backdrop?.addEventListener('click', () => setDrawer(false));
+
+    for (const nav of navItems) {
+      nav.addEventListener('click', () => {
+        activeSection = nav.dataset.section || 'Pipeline';
+        setDrawer(false);
+        render();
+      });
+    }
+
+    itemStack?.addEventListener('click', (e) => {
+      const btn = e.target instanceof Element ? e.target.closest('[data-testid="list-item"]') : null;
+      if (!(btn instanceof HTMLElement) || !btn.dataset.id) return;
+      selectedId = btn.dataset.id;
+      render();
+    });
+
+    document.querySelector('[data-testid="action-advance"]')?.addEventListener('click', () => {
+      const active = records.find((r) => r.id === selectedId);
+      if (!active) return;
+      active.stageIdx = (active.stageIdx + 1) % STAGES.length;
+      render();
+    });
+
+    document.querySelector('[data-testid="action-note"]')?.addEventListener('click', () => {
+      const active = records.find((r) => r.id === selectedId);
+      if (!active) return;
+      active.notes.push(`Reviewed in ${activeSection} (#${active.notes.length + 1})`);
+      render();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawerOpen) setDrawer(false);
+    });
+
+    render();
+  </script>
+</body>
+</html>

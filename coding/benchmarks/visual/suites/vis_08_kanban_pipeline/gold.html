@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kanban Recruiting Pipeline — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 18px 16px;
+    }
+    .shell {
+      max-width: 1380px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .filter-pill {
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #1e293b;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .filter-pill[aria-pressed="true"] {
+      background: #0f172a;
+      border-color: #0f172a;
+      color: #ffffff;
+    }
+    .filter-pill:focus-visible,
+    .move-btn:focus-visible,
+    .kanban-card:focus-visible {
+      outline: 2px solid #1d4ed8;
+      outline-offset: 2px;
+    }
+
+    .board-wrap {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      padding-bottom: 6px;
+    }
+    .kanban-board {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(260px, 1fr));
+      gap: 12px;
+      width: 100%;
+    }
+    .kanban-board.filtered {
+      grid-template-columns: minmax(260px, 460px);
+    }
+    @media (max-width: 720px) {
+      .kanban-board {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .kanban-col {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      height: 520px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .kanban-col[hidden] { display: none; }
+
+    .col-header {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .col-count {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .col-body {
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .kanban-card {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .card-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-name { font-size: 14px; font-weight: 600; color: #0f172a; }
+    .card-score {
+      font-size: 12px;
+      font-weight: 700;
+      color: #14532d;
+      background: #dcfce7;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+    .card-role { font-size: 12px; color: #475569; }
+    .card-actions {
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 4px;
+    }
+    .move-btn {
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #1e293b;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .move-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .hint {
+      margin: 10px 0 0;
+      font-size: 12px;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <h1>Recruiting Pipeline Kanban</h1>
+      <div class="filters" role="group" aria-label="Filter pipeline stages">
+        <button type="button" class="filter-pill" data-testid="stage-filter" data-filter="all" aria-pressed="true">All Stages</button>
+        <button type="button" class="filter-pill" data-testid="stage-filter" data-filter="sourced" aria-pressed="false">Sourced</button>
+        <button type="button" class="filter-pill" data-testid="stage-filter" data-filter="screening" aria-pressed="false">Screening</button>
+        <button type="button" class="filter-pill" data-testid="stage-filter" data-filter="onsite" aria-pressed="false">Onsite</button>
+        <button type="button" class="filter-pill" data-testid="stage-filter" data-filter="offer" aria-pressed="false">Offer</button>
+      </div>
+    </header>
+
+    <div class="board-wrap" data-testid="board-wrap">
+      <section class="kanban-board" data-testid="kanban-board" aria-label="Recruiting stages"></section>
+    </div>
+    <p class="hint">Tip: Focus any candidate card and press ← or → to move across stages.</p>
+  </main>
+
+  <script type="module">
+    // @ts-check
+    /** @typedef {'sourced' | 'screening' | 'onsite' | 'offer'} Stage */
+    /** @typedef {{ id: string; name: string; role: string; score: number; stage: Stage }} Card */
+
+    /** @type {{ key: Stage; label: string }[]} */
+    const STAGES = [
+      { key: 'sourced', label: 'Sourced' },
+      { key: 'screening', label: 'Screening' },
+      { key: 'onsite', label: 'Onsite' },
+      { key: 'offer', label: 'Offer' },
+    ];
+
+    /** @type {Card[]} */
+    const cards = [
+      { id: 'c1', name: 'Maya Lin', role: 'Staff Systems Eng', score: 96, stage: 'sourced' },
+      { id: 'c2', name: 'Devon Brooks', role: 'Founding ML Eng', score: 93, stage: 'sourced' },
+      { id: 'c3', name: 'Hannah Okafor', role: 'Infra Engineer', score: 89, stage: 'sourced' },
+      { id: 'c4', name: 'Kenji Tanaka', role: 'Distributed Lead', score: 88, stage: 'sourced' },
+      { id: 'c5', name: 'Liam Vance', role: 'Backend Engineer', score: 86, stage: 'sourced' },
+      { id: 'c6', name: 'Noah Kim', role: 'Platform Engineer', score: 85, stage: 'sourced' },
+      { id: 'c7', name: 'Priya Patel', role: 'Principal Frontend', score: 94, stage: 'screening' },
+      { id: 'c8', name: 'Marcus Chen', role: 'Staff ML Eng', score: 91, stage: 'screening' },
+      { id: 'c9', name: 'Tomasz Nowak', role: 'Distributed Systems', score: 95, stage: 'onsite' },
+      { id: 'c10', name: 'Elena Rostova', role: 'Design Engineer', score: 92, stage: 'onsite' },
+      { id: 'c11', name: 'Sofia Mendez', role: 'Staff Security Eng', score: 97, stage: 'offer' },
+    ];
+
+    /** @type {'all' | Stage} */
+    let activeFilter = 'all';
+
+    const board = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="kanban-board"]'));
+    const filterButtons = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-testid="stage-filter"]')]);
+
+    /** @param {string} cardId @param {-1 | 1} delta */
+    function moveCard(cardId, delta) {
+      const card = cards.find((c) => c.id === cardId);
+      if (!card) return;
+      const idx = STAGES.findIndex((s) => s.key === card.stage);
+      const next = idx + delta;
+      if (next < 0 || next >= STAGES.length) return;
+      card.stage = STAGES[next].key;
+      render(cardId);
+    }
+
+    /** @param {string} [refocusId] */
+    function render(refocusId) {
+      if (!board) return;
+      board.classList.toggle('filtered', activeFilter !== 'all');
+
+      board.innerHTML = STAGES.map((st, sIdx) => {
+        const colCards = cards.filter((c) => c.stage === st.key);
+        const hidden = activeFilter !== 'all' && activeFilter !== st.key;
+        return `
+          <div class="kanban-col" data-testid="kanban-col" data-stage="${st.key}" ${hidden ? 'hidden' : ''}>
+            <div class="col-header" data-testid="col-header">
+              <span>${st.label}</span>
+              <span class="col-count" data-testid="col-count">${colCards.length}</span>
+            </div>
+            <div class="col-body">
+              ${colCards.map((c) => `
+                <article
+                  class="kanban-card"
+                  data-testid="kanban-card"
+                  data-card-id="${c.id}"
+                  data-stage="${c.stage}"
+                  tabindex="0"
+                  aria-label="${c.name}, ${st.label}"
+                >
+                  <div class="card-top">
+                    <span class="card-name">${c.name}</span>
+                    <span class="card-score">${c.score}%</span>
+                  </div>
+                  <div class="card-role">${c.role}</div>
+                  <div class="card-actions">
+                    <button type="button" class="move-btn" data-testid="move-prev" data-card-id="${c.id}" ${sIdx === 0 ? 'disabled' : ''}>← Prev</button>
+                    <button type="button" class="move-btn" data-testid="move-next" data-card-id="${c.id}" ${sIdx === STAGES.length - 1 ? 'disabled' : ''}>Next →</button>
+                  </div>
+                </article>
+              `).join('')}
+            </div>
+          </div>`;
+      }).join('');
+
+      if (refocusId) {
+        const el = board.querySelector(`[data-testid="kanban-card"][data-card-id="${refocusId}"]`);
+        if (el instanceof HTMLElement) el.focus();
+      }
+    }
+
+    board?.addEventListener('click', (e) => {
+      const btn = e.target instanceof Element ? e.target.closest('button[data-card-id]') : null;
+      if (!(btn instanceof HTMLButtonElement)) return;
+      const id = btn.dataset.cardId;
+      if (!id) return;
+      if (btn.dataset.testid === 'move-next') moveCard(id, 1);
+      else if (btn.dataset.testid === 'move-prev') moveCard(id, -1);
+    });
+
+    board?.addEventListener('keydown', (e) => {
+      const card = e.target instanceof Element ? e.target.closest('[data-testid="kanban-card"]') : null;
+      if (!(card instanceof HTMLElement)) return;
+      const id = card.dataset.cardId;
+      if (!id) return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        moveCard(id, 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        moveCard(id, -1);
+      }
+    });
+
+    for (const btn of filterButtons) {
+      btn.addEventListener('click', () => {
+        activeFilter = /** @type {'all' | Stage} */ (btn.dataset.filter || 'all');
+        for (const b of filterButtons) {
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        }
+        render();
+      });
+    }
+
+    render();
+  </script>
+</body>
+</html>

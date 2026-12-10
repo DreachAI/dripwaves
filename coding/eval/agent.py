@@ -201,7 +201,9 @@ def run_task(task: dict, provider: Provider, *, allow_unsandboxed_local_smoke: b
             messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": task["prompt"]}]
             while True:
                 response, turn = complete(messages, TOOLS)
-                messages.append({"role": "assistant", "content": response.content, "tool_calls": response.tool_calls})
+                messages.append({"role": "assistant", "content": response.content, "tool_calls": response.tool_calls,
+                                 **({"thinking_blocks": response.thinking_blocks} if response.thinking_blocks else {}),
+                                 **({"reasoning_content": response.reasoning} if response.reasoning else {})})
                 if not response.tool_calls:
                     break
                 for call in response.tool_calls:
@@ -237,7 +239,9 @@ def run_task(task: dict, provider: Provider, *, allow_unsandboxed_local_smoke: b
                     turn["patch_applied"], turn["format_error"] = False, str(exc)
                     if attempt == 0:
                         messages.extend([
-                            {"role": "assistant", "content": response.content},
+                            {"role": "assistant", "content": response.content,
+                             **({"thinking_blocks": response.thinking_blocks} if response.thinking_blocks else {}),
+                             **({"reasoning_content": response.reasoning} if response.reasoning else {})},
                             {"role": "user", "content": f"Patch could not be applied: {exc}\n"
                              "Repair the format once. Return a valid unified diff or fenced complete files with paths."},
                         ])

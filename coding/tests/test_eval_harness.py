@@ -417,7 +417,8 @@ def test_unrelated_provider_errors_stay_infra(status, frames, message):
             Provider("local_vllm", "model", base_url=url).complete([])
 
 
-def test_context_rejection_counts_against_scores_but_other_http_400_does_not(repo, tmp_path):
+@pytest.mark.parametrize("harness", ["classic", "freehand"])
+def test_context_rejection_counts_against_scores_but_other_http_400_does_not(repo, tmp_path, harness):
     store = Store(tmp_path / "ledger.sqlite")
     register_task(store, task(repo))
     def reply(_, index):
@@ -428,7 +429,7 @@ def test_context_rejection_counts_against_scores_but_other_http_400_does_not(rep
     with sse_server(reply) as (url, requests):
         summary = run_benchmark(store, Provider("local_vllm", "model", base_url=url), run_id="context",
                                 freeze_id=store.freeze()["freeze_id"], concurrency=1, k=3,
-                                output_dir=tmp_path / "runs", **SMOKE)
+                                output_dir=tmp_path / "runs", harness=harness, **SMOKE)
     assert len(requests) == 3
     assert summary["pass@1"] == summary["clean@1"] == 0.5
     assert summary["infra_errors"] == 1 and summary["pass@3"] is None
@@ -442,7 +443,8 @@ def test_output_limit_stops_before_running_truncated_tools(repo):
     register_task(store, task(repo, "A"))
     with sse_server(lambda *_: (200, response)) as (url, requests):
         summary = run_benchmark(store, Provider("local_vllm", "model", base_url=url), run_id="output",
-                                freeze_id=store.freeze()["freeze_id"], output_dir=repo.parent / "runs", **SMOKE)
+                                freeze_id=store.freeze()["freeze_id"], output_dir=repo.parent / "runs",
+                                harness="classic", **SMOKE)
     assert len(requests) == 1 and summary["infra_errors"] == 0 and summary["pass@1"] == 0
     row = store.results("output")[0]
     trace = store.load_trace(row["shard_id"], row["shard_row"])
@@ -631,7 +633,7 @@ def test_regex_test_in_source_is_not_test_tampering():
 def test_post_model_failures_are_terminal_and_count_in_pass_at_k(repo, tmp_path, mode):
     original = task(repo, "A")
     meta = original["metadata"]
-    meta.update(tsc_command=["true"], test_command=["true"], timeout=0.1)
+    meta.update(tsc_command=["true"], test_command=["true"], timeout=1)
     shell = "printf changed > marker"
     if mode == "test_timeout":
         meta["test_command"] = "sleep 2"
@@ -774,7 +776,7 @@ def test_bubblewrap_wrapper_mounts_only_workdir_writable_and_requires_explicit_o
     import eval.grade as grader
     captured = []
     monkeypatch.setattr(grader, "_bubblewrap", lambda: "/usr/bin/bwrap")
-    monkeypatch.setattr(grader, "_run", lambda work, args, timeout=120, *, home:
+    monkeypatch.setattr(grader, "_run", lambda work, args, timeout=120, *, home, input:
                         captured.append(args) or {"returncode": 0, "output": "", "timeout": False})
     command(repo, "echo check")
     argv = captured[0]
@@ -817,7 +819,8 @@ def test_live_sandbox_availability_and_minimal_process_environment(repo, tmp_pat
             command(repo, ["true"])
 
 
-def test_provider_key_never_reaches_shell_or_parquet_trace(repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("harness", ["classic", "freehand"])
+def test_provider_key_never_reaches_shell_or_parquet_trace(repo, tmp_path, monkeypatch, harness):
     secret = "fake-provider-value-for-regression-only"
     monkeypatch.setenv("SECRET_PROVIDER_KEY", secret)
     original = task(repo, "A")
@@ -830,7 +833,8 @@ def test_provider_key_never_reaches_shell_or_parquet_trace(repo, tmp_path, monke
     register_task(store, original)
     with sse_server(reply) as (url, _):
         run_benchmark(store, Provider("openai", "mock", base_url=url, key_env="SECRET_PROVIDER_KEY"),
-                      run_id="secrets", freeze_id=store.freeze()["freeze_id"], output_dir=tmp_path / "runs", **SMOKE)
+                      run_id="secrets", freeze_id=store.freeze()["freeze_id"], output_dir=tmp_path / "runs",
+                      harness=harness, **SMOKE)
     row = store.results("secrets")[0]
     trace = store.load_trace(row["shard_id"], row["shard_row"])
     assert trace["status"] == "pass"
@@ -840,6 +844,10 @@ def test_provider_key_never_reaches_shell_or_parquet_trace(repo, tmp_path, monke
     assert set(env) <= set(process_env(Path(env["HOME"]))) | {"PWD"}
     assert Path(env["PWD"]).name == "work"
     assert not Path(env["HOME"]).is_relative_to(env["PWD"])
+    if env["HOME"] == "/tmp/.fh-home":
+        assert env["TMPDIR"] == "/tmp/.fh-tmp"
+    else:
+        assert env["TMPDIR"] == env["HOME"]
     encoded = json.dumps(trace)
     assert secret not in encoded and "SECRET_PROVIDER_KEY" not in encoded
     assert os.environ["SECRET_PROVIDER_KEY"] == secret

@@ -1,0 +1,32 @@
+[
+  {
+    "bug_id": "sign",
+    "file": "src/money.ts",
+    "line_range": [28, 32],
+    "severity": "high",
+    "category": "accounting",
+    "title": "Negative amount loses its sign",
+    "keywords": ["loses its sign", "negative amount", "missing minus", "absolute value", "drops the sign"],
+    "explanation": "Formatting builds the currency string from the magnitude without adding a minus sign, so a debit displays the same as a credit."
+  },
+  {
+    "bug_id": "half-cent",
+    "file": "src/money.ts",
+    "line_range": [40, 44],
+    "severity": "medium",
+    "category": "arithmetic",
+    "title": "Half-cent primary shares truncate",
+    "keywords": ["half-cent", "round away", "integer division", "truncates", "rounding bias"],
+    "explanation": "The integer division truncates the magnitude; at an exact half cent it underallocates the primary share by one cent and sends that cent to the remainder."
+  },
+  {
+    "bug_id": "zero-hold",
+    "file": "src/holds.ts",
+    "line_range": [50, 53],
+    "severity": "medium",
+    "category": "validation",
+    "title": "Zero-value holds are accepted",
+    "keywords": ["zero-value", "zero amount", "zero cents", "strictly positive", "zero hold"],
+    "explanation": "A zero-value hold is accepted and consumes an id even though it reserves no funds."
+  }
+]

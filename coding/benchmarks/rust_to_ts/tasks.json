@@ -1,0 +1,277 @@
+{
+  "benchmark": "rust_to_ts",
+  "version": "1.0.0",
+  "description": "Rust to Strict TypeScript rewrite benchmark suite (15 tasks: 5 Easy, 5 Medium, 5 Hard). Requires exact Rust edge-case semantics under strict TypeScript (strict, exactOptionalPropertyTypes, noUncheckedIndexedAccess, zero any, zero non-as-const casts).",
+  "compiler_flags": [
+    "strict",
+    "exactOptionalPropertyTypes",
+    "noUncheckedIndexedAccess",
+    "noImplicitOverride",
+    "noPropertyAccessFromIndexSignature",
+    "noUnusedLocals",
+    "noUnusedParameters",
+    "verbatimModuleSyntax",
+    "erasableSyntaxOnly"
+  ],
+  "tasks": [
+    {
+      "task_id": "r2ts_01_semver",
+      "difficulty": "easy",
+      "title": "SemVer 2.0 Parser, Comparator & Range Matcher",
+      "summary": "Rewrite a Rust SemVer 2.0 parser, comparator, formatter, and caret/tilde/compound version requirement matcher into strict TypeScript with exact u64 bigint bounds, ASCII prerelease precedence, and prerelease opt-in matching.",
+      "source_rs": "suites/r2ts_01_semver/source.rs",
+      "starter_ts": "suites/r2ts_01_semver/starter.ts",
+      "gold_ts": "suites/r2ts_01_semver/gold.ts",
+      "tests_mjs": "suites/r2ts_01_semver/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_01_semver/tsconfig.json",
+      "exports": ["parseSemver", "formatSemver", "compareSemver", "parseReq", "matchesReq"],
+      "semantics": [
+        "Strict u64 numeric bounds (0..=18446744073709551615n) with LeadingZero and NumberOverflow errors",
+        "ASCII byte-order alphanumeric prerelease precedence, numeric < alphanumeric, build metadata ignored",
+        "Caret (^1.2.3, ^0.2.3, ^0.0.3) and tilde (~) upper bounds safe at u64::MAX",
+        "SemVer prerelease opt-in rule requiring matching (major, minor, patch) prerelease comparator in AND-group"
+      ]
+    },
+    {
+      "task_id": "r2ts_02_token_bucket",
+      "difficulty": "easy",
+      "title": "Deterministic Monotonic-Clock Token Bucket Rate Limiter",
+      "summary": "Rewrite a Rust exact-integer milli-token rate limiter with monotonic clock checks, burst capacity, sub-token accumulation, and ceiling retry-after millisecond calculation.",
+      "source_rs": "suites/r2ts_02_token_bucket/source.rs",
+      "starter_ts": "suites/r2ts_02_token_bucket/starter.ts",
+      "gold_ts": "suites/r2ts_02_token_bucket/gold.ts",
+      "tests_mjs": "suites/r2ts_02_token_bucket/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_02_token_bucket/tsconfig.json",
+      "exports": ["createTokenBucket"],
+      "semantics": [
+        "Zero floating-point math: exact milli-token integer accumulation preserves sub-token remainders",
+        "Ceiling division for retryAfterMs and timeUntilFullMs clamped at u64::MAX",
+        "Monotonic clock enforcement returning ClockWentBackwards without state mutation",
+        "Optional initialTokens respecting exactOptionalPropertyTypes"
+      ]
+    },
+    {
+      "task_id": "r2ts_03_fixed_money",
+      "difficulty": "easy",
+      "title": "Fixed-Point Minor-Unit Money with Banker's Rounding & Allocation",
+      "summary": "Rewrite a Rust i64 minor-unit Money module with checked arithmetic, wide-integer banker's (half-to-even) ratio multiplication, Hamilton largest-remainder allocation without penny loss, and i64::MIN-safe formatting/parsing.",
+      "source_rs": "suites/r2ts_03_fixed_money/source.rs",
+      "starter_ts": "suites/r2ts_03_fixed_money/starter.ts",
+      "gold_ts": "suites/r2ts_03_fixed_money/gold.ts",
+      "tests_mjs": "suites/r2ts_03_fixed_money/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_03_fixed_money/tsconfig.json",
+      "exports": ["createMoney", "addMoney", "subMoney", "mulRatioBankers", "allocate", "formatMoney", "parseMoney"],
+      "semantics": [
+        "Strict i64 range (-9223372036854775808n..=9223372036854775807n) with checked Overflow",
+        "Exact half-to-even banker's rounding for both positive and negative amounts using wide intermediate product",
+        "Hamilton largest-remainder allocation with deterministic index tie-breaking and exact sum preservation",
+        "Signed formatting and parsing safe at i64::MIN without negation overflow"
+      ]
+    },
+    {
+      "task_id": "r2ts_04_varint_codec",
+      "difficulty": "easy",
+      "title": "LEB128 Unsigned + ZigZag Signed Varint Codec",
+      "summary": "Rewrite a Rust canonical LEB128 u64 and ZigZag i64 varint codec over Uint8Array with strict Truncated, Overflow, NonCanonical, and OutOfBounds error handling.",
+      "source_rs": "suites/r2ts_04_varint_codec/source.rs",
+      "starter_ts": "suites/r2ts_04_varint_codec/starter.ts",
+      "gold_ts": "suites/r2ts_04_varint_codec/gold.ts",
+      "tests_mjs": "suites/r2ts_04_varint_codec/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_04_varint_codec/tsconfig.json",
+      "exports": ["encodeU64", "decodeU64", "zigzagEncodeI64", "zigzagDecodeI64", "encodeI64", "decodeI64", "encodeManyU64", "decodeAllU64"],
+      "semantics": [
+        "Canonical minimal LEB128 encoding (1..=10 bytes) rejecting non-canonical trailing 0x00 bytes",
+        "10th byte overflow check (byte > 0x01 -> Overflow)",
+        "Exact 64-bit ZigZag mapping for i64::MIN and i64::MAX",
+        "Offset validation and multi-varint stream encode/decode"
+      ]
+    },
+    {
+      "task_id": "r2ts_05_ring_buffer",
+      "difficulty": "easy",
+      "title": "Bounded RingBuffer with Reject vs Overwrite Policies",
+      "summary": "Rewrite a Rust generic bounded RingBuffer supporting Reject (backpressure) vs Overwrite (evict-oldest) modes, random-access get across wraparound, peek/peekBack, and bounded drain.",
+      "source_rs": "suites/r2ts_05_ring_buffer/source.rs",
+      "starter_ts": "suites/r2ts_05_ring_buffer/starter.ts",
+      "gold_ts": "suites/r2ts_05_ring_buffer/gold.ts",
+      "tests_mjs": "suites/r2ts_05_ring_buffer/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_05_ring_buffer/tsconfig.json",
+      "exports": ["createRingBuffer"],
+      "semantics": [
+        "Explicit Option<T> discriminated union preserving falsy values (0, false, '', null, undefined)",
+        "Exact Reject (BufferFull without mutation) vs Overwrite (returns evicted oldest item)",
+        "Correct circular index arithmetic across arbitrary wraparounds for get/peek/peekBack/drain"
+      ]
+    },
+    {
+      "task_id": "r2ts_06_glob_matcher",
+      "difficulty": "medium",
+      "title": ".gitignore-Style Glob Matcher & Ignore Rules Engine",
+      "summary": "Rewrite a Rust polynomial-time DP .gitignore glob compiler and rule evaluator supporting *, **, ?, [a-z], [!0-9], escapes, anchoring, directory-only trailing slash, and ordered negation rules.",
+      "source_rs": "suites/r2ts_06_glob_matcher/source.rs",
+      "starter_ts": "suites/r2ts_06_glob_matcher/starter.ts",
+      "gold_ts": "suites/r2ts_06_glob_matcher/gold.ts",
+      "tests_mjs": "suites/r2ts_06_glob_matcher/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_06_glob_matcher/tsconfig.json",
+      "exports": ["compilePattern", "matchGlob", "parseIgnoreRules", "isIgnored"],
+      "semantics": [
+        "Polynomial-time DP matcher immune to catastrophic backtracking",
+        "Exact .gitignore anchoring, directory-only trailing '/', negation '!', and unescaped trailing space stripping",
+        "Unicode code-point character classes with negation and slash exclusion"
+      ]
+    },
+    {
+      "task_id": "r2ts_07_cron_next",
+      "difficulty": "medium",
+      "title": "5-Field Cron Parser & Next-Timestamp Calculator (UTC)",
+      "summary": "Rewrite a Rust 5-field Vixie cron parser and UTC next_after(epoch_sec) scheduler using exact integer civil calendar arithmetic, named months/weekdays, DOM/DOW OR semantics, and leap-year/century handling.",
+      "source_rs": "suites/r2ts_07_cron_next/source.rs",
+      "starter_ts": "suites/r2ts_07_cron_next/starter.ts",
+      "gold_ts": "suites/r2ts_07_cron_next/gold.ts",
+      "tests_mjs": "suites/r2ts_07_cron_next/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_07_cron_next/tsconfig.json",
+      "exports": ["parseCron", "matchesTimestamp", "nextAfter"],
+      "semantics": [
+        "Vixie cron DOM/DOW OR semantics when neither field is literally '*'",
+        "DOW 7 aliased to 0 (Sunday); case-insensitive JAN-DEC and SUN-SAT",
+        "Exact integer civil calendar math handling Feb 29 leap years, non-leap 2100, negative pre-1970 epochs, and impossible dates"
+      ]
+    },
+    {
+      "task_id": "r2ts_08_ini_toml_mini",
+      "difficulty": "medium",
+      "title": "Strict Mini-TOML Parser with Line-Numbered Diagnostics",
+      "summary": "Rewrite a Rust strict mini-TOML parser supporting tables, dotted/quoted keys, arrays, inline tables, string escapes, i64 integers, deterministic sorted table maps, and exact line-numbered syntax errors.",
+      "source_rs": "suites/r2ts_08_ini_toml_mini/source.rs",
+      "starter_ts": "suites/r2ts_08_ini_toml_mini/starter.ts",
+      "gold_ts": "suites/r2ts_08_ini_toml_mini/gold.ts",
+      "tests_mjs": "suites/r2ts_08_ini_toml_mini/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_08_ini_toml_mini/tsconfig.json",
+      "exports": ["parseToml"],
+      "semantics": [
+        "Explicit vs implicit table tracking, inline table immutability, DuplicateKey/DuplicateTable/TypeConflict detection",
+        "Exact 1-based line numbers on all syntax and semantic errors",
+        "Deterministic BTreeMap-equivalent key ordering via Map safe against __proto__/constructor keys"
+      ]
+    },
+    {
+      "task_id": "r2ts_09_circuit_breaker",
+      "difficulty": "medium",
+      "title": "3-State Circuit Breaker with Sliding Window & SplitMix64 Backoff",
+      "summary": "Rewrite a Rust Closed/Open/HalfOpen circuit breaker with sliding time window failure rate in basis points, HalfOpen concurrency gating, and bit-for-bit deterministic SplitMix64 equal-jitter exponential backoff.",
+      "source_rs": "suites/r2ts_09_circuit_breaker/source.rs",
+      "starter_ts": "suites/r2ts_09_circuit_breaker/starter.ts",
+      "gold_ts": "suites/r2ts_09_circuit_breaker/gold.ts",
+      "tests_mjs": "suites/r2ts_09_circuit_breaker/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_09_circuit_breaker/tsconfig.json",
+      "exports": ["createCircuitBreaker"],
+      "semantics": [
+        "Exact integer basis-point failure rate threshold and sliding window cutoff pruning (ts <= nowMs - windowMs)",
+        "Bit-for-bit SplitMix64 u64 wrapping arithmetic matching Rust wrapping_add/wrapping_mul",
+        "HalfOpen probe concurrency cap (inFlight + successes < halfOpenMaxCalls) and immediate re-open backoff doubling"
+      ]
+    },
+    {
+      "task_id": "r2ts_10_url_radix_router",
+      "difficulty": "medium",
+      "title": "HTTP Radix-Trie Router with Priority Precedence & 405 Detection",
+      "summary": "Rewrite a Rust HTTP trie router supporting static, :param, and *wildcard routes with strict Static > Param > Wildcard precedence, backtracking, conflict validation, and canonical 405 MethodNotAllowed responses.",
+      "source_rs": "suites/r2ts_10_url_radix_router/source.rs",
+      "starter_ts": "suites/r2ts_10_url_radix_router/starter.ts",
+      "gold_ts": "suites/r2ts_10_url_radix_router/gold.ts",
+      "tests_mjs": "suites/r2ts_10_url_radix_router/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_10_url_radix_router/tsconfig.json",
+      "exports": ["createRouter"],
+      "semantics": [
+        "Strict Static > Param > Wildcard priority independent of registration order",
+        "Full backtracking across static/param/wildcard branches when deeper segments or HTTP method mismatch",
+        "Route validation (ParamNameConflict, DuplicateParamName, WildcardNotTerminal, DuplicateRoute) and sorted 405 allowed methods"
+      ]
+    },
+    {
+      "task_id": "r2ts_11_fts5_query_parser",
+      "difficulty": "hard",
+      "title": "SQLite FTS5 Boolean/Phrase/Prefix/NEAR Query Lexer & AST Parser",
+      "summary": "Rewrite a Rust FTS5-style full-text query lexer, recursive-descent parser, and canonical AST formatter supporting boolean precedence (NOT > AND > OR), implicit AND, escaped phrases, prefixes, column/column-set filters, NEAR(expr..., N), and exact UTF-8 byte error offsets.",
+      "source_rs": "suites/r2ts_11_fts5_query_parser/source.rs",
+      "starter_ts": "suites/r2ts_11_fts5_query_parser/starter.ts",
+      "gold_ts": "suites/r2ts_11_fts5_query_parser/gold.ts",
+      "tests_mjs": "suites/r2ts_11_fts5_query_parser/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_11_fts5_query_parser/tsconfig.json",
+      "exports": ["parseQuery", "formatQuery"],
+      "semantics": [
+        "Exact UTF-8 byte offsets in QueryError even after multi-byte Unicode tokens",
+        "Case-sensitive uppercase operators (NOT > explicit/implicit AND > OR) rejecting unary leading operators",
+        "Column filters (col:expr, -col:expr, {c1 c2}:expr), escaped quote phrases, prefix *, and NEAR with default distance 10"
+      ]
+    },
+    {
+      "task_id": "r2ts_12_myers_patch",
+      "difficulty": "hard",
+      "title": "Myers O(ND) Unified Diff Generator & Strict Hunk Applier",
+      "summary": "Rewrite a Rust Myers shortest-edit-script line diff generator, unified diff formatter/parser, and strict zero-fuzz hunk applier with context verification, EOF no-newline markers, and exact reject diagnostics.",
+      "source_rs": "suites/r2ts_12_myers_patch/source.rs",
+      "starter_ts": "suites/r2ts_12_myers_patch/starter.ts",
+      "gold_ts": "suites/r2ts_12_myers_patch/gold.ts",
+      "tests_mjs": "suites/r2ts_12_myers_patch/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_12_myers_patch/tsconfig.json",
+      "exports": ["diffLines", "formatUnifiedDiff", "parseUnifiedDiff", "applyUnifiedDiff"],
+      "semantics": [
+        "Deterministic Myers O(ND) edit script with deletions ordered before insertions and context-window hunk merging",
+        "Exact handling of missing trailing newlines ('\\ No newline at end of file') and empty-file boundaries",
+        "Zero-fuzz hunk application reporting exact hunkIndex and 1-based line on ContextMismatch, HunkOutOfOrder, UnexpectedEof, LineCountMismatch"
+      ]
+    },
+    {
+      "task_id": "r2ts_13_expr_evaluator",
+      "difficulty": "hard",
+      "title": "Pratt-Parsed Typed Expression Evaluator",
+      "summary": "Rewrite a Rust Pratt-parsed typed expression evaluator supporting strict precedence, short-circuit &&/||/??, checked i64 arithmetic including i64::MIN literal handling, UTF-8 byte string ordering, char-indexed substr, and custom functions.",
+      "source_rs": "suites/r2ts_13_expr_evaluator/source.rs",
+      "starter_ts": "suites/r2ts_13_expr_evaluator/starter.ts",
+      "gold_ts": "suites/r2ts_13_expr_evaluator/gold.ts",
+      "tests_mjs": "suites/r2ts_13_expr_evaluator/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_13_expr_evaluator/tsconfig.json",
+      "exports": ["evaluate"],
+      "semantics": [
+        "Pratt precedence table with right-associative short-circuit ??, left-associative short-circuit || and &&",
+        "Checked i64 math with truncating div/rem, DivByZero, IntOverflow (including -I64_MIN, I64_MIN/-1, abs(I64_MIN)), and exact -9223372036854775808 literal",
+        "UTF-8 byte string comparison matching Rust str::cmp and Unicode scalar-indexed len/substr"
+      ]
+    },
+    {
+      "task_id": "r2ts_14_dag_planner",
+      "difficulty": "hard",
+      "title": "Task DAG Cycle Detector, Topological Layers & Critical-Path Calculator",
+      "summary": "Rewrite a Rust task DAG planner featuring canonical deterministic cycle path reporting, lexicographic Kahn topological sorting, parallel execution layers, and forward/backward critical-path scheduling with slack.",
+      "source_rs": "suites/r2ts_14_dag_planner/source.rs",
+      "starter_ts": "suites/r2ts_14_dag_planner/starter.ts",
+      "gold_ts": "suites/r2ts_14_dag_planner/gold.ts",
+      "tests_mjs": "suites/r2ts_14_dag_planner/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_14_dag_planner/tsconfig.json",
+      "exports": ["planDag"],
+      "semantics": [
+        "Canonical cycle path rotated to start and end at the lexicographically smallest cycle node",
+        "Lexicographic min-heap Kahn topological ordering and parallel wave layers",
+        "Checked u64 cumulative durations, slack calculation, and deterministic tight-edge critical path including zero-duration milestones"
+      ]
+    },
+    {
+      "task_id": "r2ts_15_wire_framer",
+      "difficulty": "hard",
+      "title": "Incremental Length-Prefixed + CRC32 Binary Stream Framer",
+      "summary": "Rewrite a Rust stateful binary stream framer with big-endian headers, IEEE 802.3 CRC32 verification, arbitrary chunk split handling, immediate DoS max-frame-size rejection on header arrival, and poison/reset recovery.",
+      "source_rs": "suites/r2ts_15_wire_framer/source.rs",
+      "starter_ts": "suites/r2ts_15_wire_framer/starter.ts",
+      "gold_ts": "suites/r2ts_15_wire_framer/gold.ts",
+      "tests_mjs": "suites/r2ts_15_wire_framer/vectors.test.mjs",
+      "tsconfig_json": "suites/r2ts_15_wire_framer/tsconfig.json",
+      "exports": ["MAGIC", "HEADER_LEN", "TRAILER_LEN", "ALLOWED_FLAGS_MASK", "crc32", "encodeFrame", "createFrameDecoder"],
+      "semantics": [
+        "IEEE 802.3 CRC-32 over header + payload verified with unsigned 32-bit math",
+        "Immediate InvalidMagic (at 2 bytes), InvalidFlags (at 3 bytes), and FrameTooLarge DoS cap (at 7 bytes before payload arrives)",
+        "Handles 1-byte chunk splits, multi-frame chunks, UnexpectedEof on finish(), poisoned error state, and reset() recovery"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kanban Recruiting Pipeline — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 16px;
+    }
+    /* BUG 1: Fixed 1360px board overflows mobile viewport */
+    .kanban-board {
+      display: flex;
+      width: 1360px;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .kanban-col {
+      width: 330px;
+      height: 400px;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px;
+    }
+    /* BUG 2: Header is NOT sticky */
+    .col-header {
+      padding: 8px;
+      font-weight: 600;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .kanban-card {
+      padding: 10px;
+      margin-top: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Pipeline Kanban</h1>
+    <div>
+      <button type="button" data-testid="stage-filter" data-filter="all">All</button>
+      <button type="button" data-testid="stage-filter" data-filter="sourced">Sourced</button>
+      <button type="button" data-testid="stage-filter" data-filter="screening">Screening</button>
+      <button type="button" data-testid="stage-filter" data-filter="onsite">Onsite</button>
+      <button type="button" data-testid="stage-filter" data-filter="offer">Offer</button>
+    </div>
+    <section class="kanban-board" data-testid="kanban-board">
+      <div class="kanban-col" data-testid="kanban-col" data-stage="sourced">
+        <div class="col-header" data-testid="col-header">Sourced <span data-testid="col-count">2</span></div>
+        <div class="kanban-card" data-testid="kanban-card">Maya Lin</div>
+        <div class="kanban-card" data-testid="kanban-card">Devon Brooks</div>
+      </div>
+      <div class="kanban-col" data-testid="kanban-col" data-stage="screening">
+        <div class="col-header" data-testid="col-header">Screening <span data-testid="col-count">1</span></div>
+        <div class="kanban-card" data-testid="kanban-card">Priya Patel</div>
+      </div>
+      <div class="kanban-col" data-testid="kanban-col" data-stage="onsite">
+        <div class="col-header" data-testid="col-header">Onsite <span data-testid="col-count">1</span></div>
+        <div class="kanban-card" data-testid="kanban-card">Tomasz Nowak</div>
+      </div>
+      <div class="kanban-col" data-testid="kanban-col" data-stage="offer">
+        <div class="col-header" data-testid="col-header">Offer <span data-testid="col-count">0</span></div>
+      </div>
+    </section>
+  </main>
+  <script type="module">
+    // BUG 3: Missing card move (click + keyboard), live counts, and stage filter logic
+  </script>
+</body>
+</html>

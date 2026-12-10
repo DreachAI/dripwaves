@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Confirmation Modal — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+      min-height: 1800px;
+    }
+    .shell {
+      max-width: 720px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    .lead { margin: 0 0 16px; font-size: 14px; color: #475569; }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+    }
+    .btn-danger {
+      background: #b91c1c;
+      border-color: #991b1b;
+      color: #ffffff;
+    }
+    .btn-secondary {
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+      color: #1e293b;
+    }
+    .btn:focus-visible,
+    select:focus-visible,
+    .icon-close:focus-visible {
+      outline: 2px solid #1d4ed8;
+      outline-offset: 2px;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 60;
+    }
+    .modal-backdrop[hidden] { display: none; }
+    .modal-dialog {
+      width: 100%;
+      max-width: 480px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
+    }
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .modal-title { margin: 0; font-size: 17px; font-weight: 700; }
+    .icon-close {
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+      border-radius: 8px;
+      width: 32px;
+      height: 32px;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .modal-body {
+      font-size: 14px;
+      color: #334155;
+      line-height: 1.5;
+      margin-bottom: 16px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 12px;
+    }
+    .field label {
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e293b;
+    }
+    .field select {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      font-size: 14px;
+      background: #ffffff;
+      color: #0f172a;
+    }
+    .modal-footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid #e2e8f0;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="card">
+      <h1>Archive Candidate Slate</h1>
+      <p class="lead">Bulk-archive inactive candidates from the Q4 Systems role while preserving audit history.</p>
+      <div class="actions">
+        <button type="button" class="btn" data-testid="bg-btn-1">Export Audit Log</button>
+        <button type="button" class="btn btn-danger" data-testid="open-modal">Archive 14 Candidates</button>
+        <button type="button" class="btn" data-testid="bg-btn-2">View Archived</button>
+      </div>
+      <p>Outcome: <strong data-testid="modal-result">Pending</strong></p>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" data-testid="modal-backdrop" hidden>
+    <div
+      class="modal-dialog"
+      data-testid="modal-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+    >
+      <div class="modal-header">
+        <h2 id="modal-title" class="modal-title">Confirm Bulk Archive</h2>
+        <button type="button" class="icon-close" data-testid="modal-close" aria-label="Close dialog">×</button>
+      </div>
+      <div class="modal-body">
+        This will move <strong>14 candidates</strong> out of active sourcing sequences. You can restore them anytime from Archive.
+        <div class="field">
+          <label for="archive-reason">Archive reason</label>
+          <select id="archive-reason" data-testid="modal-reason">
+            <option value="role_filled">Role filled</option>
+            <option value="timing">Timing mismatch</option>
+            <option value="comp">Compensation mismatch</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-testid="modal-cancel">Cancel</button>
+        <button type="button" class="btn" data-testid="modal-snooze">Snooze 30d</button>
+        <button type="button" class="btn btn-danger" data-testid="modal-confirm">Archive 14 Candidates</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    // @ts-check
+    const openBtn = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="open-modal"]'));
+    const backdrop = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="modal-backdrop"]'));
+    const dialog = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="modal-dialog"]'));
+    const resultEl = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="modal-result"]'));
+    const reasonEl = /** @type {HTMLSelectElement | null} */ (document.querySelector('[data-testid="modal-reason"]'));
+
+    /** @type {HTMLElement | null} */
+    let returnFocusTo = null;
+    let isOpen = false;
+
+    function getFocusables() {
+      if (!dialog) return [];
+      return /** @type {HTMLElement[]} */ ([
+        ...dialog.querySelectorAll('button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'),
+      ]);
+    }
+
+    function openModal() {
+      if (!backdrop || !dialog) return;
+      returnFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : openBtn;
+      isOpen = true;
+      backdrop.hidden = false;
+      document.body.style.overflow = 'hidden';
+      const focusables = getFocusables();
+      focusables[0]?.focus();
+    }
+
+    /** @param {string} [outcome] */
+    function closeModal(outcome) {
+      if (!backdrop) return;
+      isOpen = false;
+      backdrop.hidden = true;
+      document.body.style.overflow = '';
+      if (outcome && resultEl) resultEl.textContent = outcome;
+      returnFocusTo?.focus();
+    }
+
+    openBtn?.addEventListener('click', openModal);
+    document.querySelector('[data-testid="modal-close"]')?.addEventListener('click', () => closeModal('Dismissed'));
+    document.querySelector('[data-testid="modal-cancel"]')?.addEventListener('click', () => closeModal('Cancelled'));
+    document.querySelector('[data-testid="modal-snooze"]')?.addEventListener('click', () => closeModal('Snoozed 30d'));
+    document.querySelector('[data-testid="modal-confirm"]')?.addEventListener('click', () => {
+      closeModal(`Archived (${reasonEl?.value ?? 'role_filled'})`);
+    });
+
+    backdrop?.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal('Dismissed via backdrop');
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!isOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeModal('Dismissed via Escape');
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getFocusables();
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !dialog?.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (active === last || !dialog?.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    });
+  </script>
+</body>
+</html>

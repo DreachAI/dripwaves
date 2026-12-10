@@ -1,0 +1,14 @@
+{
+  "tasks": [
+    {"task_id":"rc_01_invoice_fee_slop","difficulty":"easy","prompt":"Remove fee strategies and duplicated currency formatting. Preserve quoteInvoice, integer rounding, credit signs, validation, and the returned display fields."},
+    {"task_id":"rc_02_permission_facade","difficulty":"easy","prompt":"Replace role and guard layers with a capability map. Preserve decidePermission and allowedActions, including tenant, resource owner, locked resource, and denial-reason precedence."},
+    {"task_id":"rc_03_retry_wrapper_bloat","difficulty":"easy","prompt":"Consolidate three service retries around one abortable owner. Preserve attempts, service policies, injected jitter/wait, and cancellation/error identity."},
+    {"task_id":"rc_04_webhook_dispatch_layers","difficulty":"medium","prompt":"Collapse publisher, bus, manager and dispatcher layers. Preserve tenant filtering, recipient order, retry scheduling, deduplication and how delivery attempts are classified."},
+    {"task_id":"rc_05_quota_window_spaghetti","difficulty":"medium","prompt":"Replace the layered quota caches with a single tenant-scoped monotonic window. Preserve decisions, retry times, and inspection semantics at window boundaries."},
+    {"task_id":"rc_06_cursor_pagination_dupes","difficulty":"medium","prompt":"Unify three keyset paginators. Preserve cursor compatibility, filters, ordering, ties, stale boundaries and malformed-input errors."},
+    {"task_id":"rc_07_approval_workflow_ifs","difficulty":"medium","prompt":"Replace nested transition logic with a transition table and pure guards. Preserve state, versions, audit entries and denial precedence."},
+    {"task_id":"rc_08_ledger_hold_settlement","difficulty":"hard","prompt":"Simplify the integer-minor-unit ledger. Preserve tenant-local CAS, receipt replay/conflict rules, fees, and atomic hold funding and settlement."},
+    {"task_id":"rc_09_search_filter_compiler","difficulty":"hard","prompt":"Simplify filter parsing and evaluation. Preserve exact lexical and boolean semantics, positions on errors, and mandatory tenant isolation."},
+    {"task_id":"rc_10_sync_reconciler_slop","difficulty":"hard","prompt":"Collapse sync layers into a pure three-way reconciler. Preserve version validation, tombstones, conflict policies, deterministic order and revision calculations."}
+  ]
+}

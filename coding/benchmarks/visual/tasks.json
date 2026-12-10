@@ -1,0 +1,102 @@
+{
+  "suite": "visual",
+  "version": "1.0.0",
+  "linear_issue": "DRPTR-33",
+  "description": "Visual / UI & Layout Benchmark Suite — 10 self-contained HTML+CSS+TypeScript/JS tasks verified in a real headless browser across 1440x900 desktop and 390x844 mobile with automated layout, contrast, accessibility, and interactive assertions plus saved PNG screenshots.",
+  "viewports": {
+    "desktop": [1440, 900],
+    "mobile": [390, 844]
+  },
+  "tasks": [
+    {
+      "task_id": "vis_01_status_badge_bar",
+      "difficulty": "easy",
+      "title": "Fix overflowing status pill bar & misaligned icon/text baselines",
+      "starter_html": "suites/vis_01_status_badge_bar/starter.html",
+      "gold_html": "suites/vis_01_status_badge_bar/gold.html",
+      "verify_script": "suites/vis_01_status_badge_bar/verify.mjs",
+      "prompt": "Fix the recruiting pipeline status pill bar in starter.html so all 7 stage pills ([data-testid=\"status-pill\"]) wrap cleanly without horizontal overflow at 1440x900 and 390x844, have zero sibling bounding-box overlaps, align [data-testid=\"pill-icon\"] and [data-testid=\"pill-label\"] vertical centers within 2.5px, meet WCAG AA text contrast (>= 4.5:1) on every pill, and update aria-pressed plus [data-testid=\"active-filter\"] when clicked."
+    },
+    {
+      "task_id": "vis_02_empty_loading_error_card",
+      "difficulty": "easy",
+      "title": "Loading skeleton, empty CTA, and error retry card with zero CLS",
+      "starter_html": "suites/vis_02_empty_loading_error_card/starter.html",
+      "gold_html": "suites/vis_02_empty_loading_error_card/gold.html",
+      "verify_script": "suites/vis_02_empty_loading_error_card/verify.mjs",
+      "prompt": "Implement loading, empty, error, and loaded states inside [data-testid=\"state-card\"] with aria-live=\"polite\", aria-busy=\"true\" and >= 3 [data-testid=\"skeleton-row\"] items during loading, an accessible [data-testid=\"empty-cta\"] button (>= 4.5:1 contrast) that loads candidates, an error state with role=\"alert\" and [data-testid=\"error-retry\"] button (>= 4.5:1 contrast) that recovers, and fixed card geometry guaranteeing CLS == 0 and <= 1px shift of [data-testid=\"below-card-footer\"] across all state transitions at 1440x900 and 390x844."
+    },
+    {
+      "task_id": "vis_03_compact_metric_strip",
+      "difficulty": "easy",
+      "title": "Responsive 4-KPI metric strip with tabular-nums and 2x2 mobile wrap",
+      "starter_html": "suites/vis_03_compact_metric_strip/starter.html",
+      "gold_html": "suites/vis_03_compact_metric_strip/gold.html",
+      "verify_script": "suites/vis_03_compact_metric_strip/verify.mjs",
+      "prompt": "Fix [data-testid=\"metric-strip\"] so the 4 [data-testid=\"metric-card\"] KPIs render in a single equal-width row at 1440x900 and wrap cleanly into a 2x2 grid at 390x844 with zero horizontal overflow and zero card overlaps. Enable font-variant-numeric: tabular-nums on all [data-testid=\"metric-value\"] elements and ensure all [data-testid=\"metric-delta\"] badges meet WCAG AA contrast (>= 4.5:1)."
+    },
+    {
+      "task_id": "vis_04_cmdk_palette",
+      "difficulty": "medium",
+      "title": "Cmd+K semantic command palette with fuzzy filter & keyboard nav",
+      "starter_html": "suites/vis_04_cmdk_palette/starter.html",
+      "gold_html": "suites/vis_04_cmdk_palette/gold.html",
+      "verify_script": "suites/vis_04_cmdk_palette/verify.mjs",
+      "prompt": "Build an accessible Cmd+K / Ctrl+K command palette ([data-testid=\"cmdk-dialog\"]) that starts closed, opens on Control+k / Meta+k or [data-testid=\"cmdk-trigger\"] click with focus in [data-testid=\"cmdk-input\"], displays grouped Actions ([data-testid=\"cmdk-group\"][data-group=\"actions\"]) and Pages ([data-group=\"pages\"]), supports live fuzzy subsequence filtering and [data-testid=\"cmdk-empty\"] state, handles ArrowDown/ArrowUp with distinct active-row highlight (aria-selected=\"true\"), executes on Enter (updating [data-testid=\"last-command\"] and closing), closes on Escape, and fits 1440x900 and 390x844 with zero overflow. Each [data-testid=\"cmdk-item\"] must contain a .cmdk-item-title element holding only its command label (no icon or shortcut); execution must write that label to last-command."
+    },
+    {
+      "task_id": "vis_05_alerts_settings_panel",
+      "difficulty": "medium",
+      "title": "Alerts settings panel with optimistic toggles, dirty save bar, and conflict banner",
+      "starter_html": "suites/vis_05_alerts_settings_panel/starter.html",
+      "gold_html": "suites/vis_05_alerts_settings_panel/gold.html",
+      "verify_script": "suites/vis_05_alerts_settings_panel/verify.mjs",
+      "prompt": "Implement accessible alert preference switches (role=\"switch\", focusable, aria-checked, Space/click toggling) with immediate optimistic state updates, a [data-testid=\"dirty-bar\"] hidden when clean and shown with [data-testid=\"save-btn\"] and [data-testid=\"discard-btn\"] when dirty, and a stale-revision conflict flow ([data-testid=\"simulate-conflict\"]) that shows an accessible role=\"alert\" [data-testid=\"conflict-banner\"] (>= 4.5:1 contrast) with [data-testid=\"conflict-reload\"] and [data-testid=\"conflict-force\"] resolution controls. Wrap each preference in a visible [data-testid=\"pref-row\"]; rows must not overlap at 390x844."
+    },
+    {
+      "task_id": "vis_06_sticky_data_table",
+      "difficulty": "medium",
+      "title": "50-row recruiting candidate table with sticky header, sticky name column, sort & selection",
+      "starter_html": "suites/vis_06_sticky_data_table/starter.html",
+      "gold_html": "suites/vis_06_sticky_data_table/gold.html",
+      "verify_script": "suites/vis_06_sticky_data_table/verify.mjs",
+      "prompt": "Render 50 candidate rows ([data-testid=\"cand-row\"]) inside a scrollable [data-testid=\"table-scroll\"] container with zero clipping at 1440px and zero page-level horizontal overflow at 1440x900 and 390x844. Keep thead pinned on vertical scroll, keep [data-testid=\"col-name\"] sticky on left during horizontal scroll on mobile, make [data-testid=\"sort-score\"] toggle descending/ascending score order, and update [data-testid=\"selected-count\"] when [data-testid=\"row-select\"] or [data-testid=\"select-all\"] checkboxes change. The name column must be the first column, pinned at left: 0 (within 4px of table-scroll's left edge after horizontal scrolling); place selection checkboxes inside it or in a later column, never in a preceding fixed-width column."
+    },
+    {
+      "task_id": "vis_07_modal_focus_trap",
+      "difficulty": "medium",
+      "title": "Accessible confirmation modal with focus trap, Escape/backdrop close, and scroll lock",
+      "starter_html": "suites/vis_07_modal_focus_trap/starter.html",
+      "gold_html": "suites/vis_07_modal_focus_trap/gold.html",
+      "verify_script": "suites/vis_07_modal_focus_trap/verify.mjs",
+      "prompt": "Implement an accessible confirmation modal ([data-testid=\"modal-dialog\"], role=\"dialog\", aria-modal=\"true\") opened by [data-testid=\"open-modal\"] that locks body scroll (overflow: hidden), moves focus inside the dialog, traps Tab and Shift+Tab strictly within modal focusables, stays open when clicking inside the dialog, closes on Escape or backdrop click (unlocking body scroll and restoring focus to the trigger), updates [data-testid=\"modal-result\"] on [data-testid=\"modal-confirm\"], and fits 1440x900 and 390x844 cleanly."
+    },
+    {
+      "task_id": "vis_08_kanban_pipeline",
+      "difficulty": "hard",
+      "title": "4-column recruiting Kanban board with sticky headers, click+keyboard move, and stage filters",
+      "starter_html": "suites/vis_08_kanban_pipeline/starter.html",
+      "gold_html": "suites/vis_08_kanban_pipeline/gold.html",
+      "verify_script": "suites/vis_08_kanban_pipeline/verify.mjs",
+      "prompt": "Build a 4-column recruiting Kanban board (sourced, screening, onsite, offer) inside [data-testid=\"kanban-board\"] with sticky [data-testid=\"col-header\"] bars inside scrollable columns, live [data-testid=\"col-count\"] badges always matching rendered cards, click ([data-testid=\"move-next\"]/[data-testid=\"move-prev\"]) and keyboard (ArrowRight/ArrowLeft on focused [data-testid=\"kanban-card\"]) stage transitions, working [data-testid=\"stage-filter\"] pills, and zero page-level horizontal overflow or column overlaps across 1440x900 and 390x844."
+    },
+    {
+      "task_id": "vis_09_side_by_side_diff_ui",
+      "difficulty": "hard",
+      "title": "Split/unified interactive code diff viewer with collapsible hunks and synced scroll",
+      "starter_html": "suites/vis_09_side_by_side_diff_ui/starter.html",
+      "gold_html": "suites/vis_09_side_by_side_diff_ui/gold.html",
+      "verify_script": "suites/vis_09_side_by_side_diff_ui/verify.mjs",
+      "prompt": "Build an interactive code diff viewer supporting Split ([data-testid=\"mode-split\"]) and Unified ([data-testid=\"mode-unified\"]) views, line numbers ([data-testid=\"line-num\"]), WCAG AA (>= 4.5:1) added ([data-testid=\"line-add\"]) and removed ([data-testid=\"line-del\"]) highlighting, a collapsible unchanged context hunk ([data-testid=\"hunk-toggle\"] toggling aria-expanded and revealing >= 3 hidden context lines), synchronized horizontal scroll between [data-testid=\"diff-pane-left\"] and [data-testid=\"diff-pane-right\"], and zero page horizontal overflow at 1440x900 and 390x844. Every rendered code row must have class .code-line. In Split mode place left rows inside [data-testid=\"left-lines\"] within diff-pane-left; expanding a hunk must add >= 3 .code-line rows there. Unified mode must show [data-testid=\"diff-pane-unified\"] containing .code-line rows."
+    },
+    {
+      "task_id": "vis_10_workspace_shell_layout",
+      "difficulty": "hard",
+      "title": "Responsive 1440px workspace app shell with collapsible sidebar, split detail pane, and mobile drawer",
+      "starter_html": "suites/vis_10_workspace_shell_layout/starter.html",
+      "gold_html": "suites/vis_10_workspace_shell_layout/gold.html",
+      "verify_script": "suites/vis_10_workspace_shell_layout/verify.mjs",
+      "prompt": "Build a complete workspace shell at 1440x900 with a collapsible left [data-testid=\"sidebar\"] ([data-testid=\"sidebar-toggle\"]), top [data-testid=\"breadcrumb-bar\"] updating [data-testid=\"breadcrumb-current\"] from [data-testid=\"nav-item\"] clicks, a master-detail [data-testid=\"main-split\"] ([data-testid=\"list-pane\"] + [data-testid=\"detail-pane\"]) with live [data-testid=\"list-item\"], [data-testid=\"action-advance\"], and [data-testid=\"action-note\"] interactions (zero dead buttons), zero overlapping shell regions, and a 390x844 mobile slide-over drawer toggled by [data-testid=\"mobile-drawer-toggle\"] and dismissed by Escape."
+    }
+  ]
+}

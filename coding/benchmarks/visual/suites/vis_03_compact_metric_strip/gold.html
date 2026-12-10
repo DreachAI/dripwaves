@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compact KPI Metric Strip — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+    }
+    .container {
+      max-width: 1120px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+    }
+    .period {
+      font-size: 13px;
+      color: #475569;
+    }
+    .metric-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      width: 100%;
+    }
+    @media (max-width: 720px) {
+      .metric-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .metric-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .metric-label {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: #475569;
+      line-height: 1.3;
+    }
+    .metric-value {
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.15;
+      color: #0f172a;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .metric-footer {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .metric-delta {
+      display: inline-flex;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #14532d;
+    }
+    .metric-delta.neg {
+      background: #fee2e2;
+      color: #7f1d1d;
+    }
+    .metric-note {
+      font-size: 11px;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <div class="header">
+      <h1>Weekly Sourcing Metrics</h1>
+      <span class="period">Last 7 days vs prior week</span>
+    </div>
+    <section class="metric-strip" data-testid="metric-strip" aria-label="Key recruiting metrics">
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Qualified Replies</div>
+        <div class="metric-value" data-testid="metric-value">1,284</div>
+        <div class="metric-footer">
+          <span class="metric-delta" data-testid="metric-delta">+14.2%</span>
+          <span class="metric-note">vs 1,124</span>
+        </div>
+      </article>
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Response Rate</div>
+        <div class="metric-value" data-testid="metric-value">38.6%</div>
+        <div class="metric-footer">
+          <span class="metric-delta" data-testid="metric-delta">+3.1%</span>
+          <span class="metric-note">vs 35.5%</span>
+        </div>
+      </article>
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Median Time to Screen</div>
+        <div class="metric-value" data-testid="metric-value">1.8d</div>
+        <div class="metric-footer">
+          <span class="metric-delta neg" data-testid="metric-delta">-0.4d</span>
+          <span class="metric-note">faster</span>
+        </div>
+      </article>
+      <article class="metric-card" data-testid="metric-card">
+        <div class="metric-label">Offer Acceptance</div>
+        <div class="metric-value" data-testid="metric-value">84.0%</div>
+        <div class="metric-footer">
+          <span class="metric-delta" data-testid="metric-delta">+6.5%</span>
+          <span class="metric-note">vs 77.5%</span>
+        </div>
+      </article>
+    </section>
+  </main>
+  <script type="module">
+    // @ts-check
+    const strip = document.querySelector('[data-testid="metric-strip"]');
+    if (strip instanceof HTMLElement) {
+      strip.dataset.ready = 'true';
+    }
+  </script>
+</body>
+</html>

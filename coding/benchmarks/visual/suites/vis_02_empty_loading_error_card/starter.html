@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Candidate State Card — Starter</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px;
+    }
+    .shell {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .controls button {
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    /* BUG 1: No fixed/min height -> switching states causes large vertical layout shift (CLS > 0) */
+    .state-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .footer-banner {
+      margin-top: 14px;
+      padding: 12px 16px;
+      background: #e2e8f0;
+      border-radius: 10px;
+      font-size: 13px;
+      color: #334155;
+    }
+    /* BUG 2: Low-contrast muted text and missing error/empty action buttons */
+    .muted { color: #cbd5e1; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <h1>Shortlist Queue</h1>
+    <div class="controls" role="group" aria-label="Preview card state">
+      <button type="button" data-testid="btn-loading">Loading</button>
+      <button type="button" data-testid="btn-empty">Empty</button>
+      <button type="button" data-testid="btn-error">Error</button>
+      <button type="button" data-testid="btn-loaded">Loaded</button>
+    </div>
+
+    <!-- BUG 3: Missing aria-live / role / aria-busy semantics -->
+    <section class="state-card" data-testid="state-card">
+      <p class="muted">Loading candidates...</p>
+    </section>
+
+    <footer class="footer-banner" data-testid="below-card-footer">
+      Last synced from Drip ATS 2 minutes ago
+    </footer>
+  </main>
+
+  <script type="module">
+    const card = document.querySelector('[data-testid="state-card"]');
+    function render(state) {
+      if (!card) return;
+      if (state === 'loading') {
+        card.innerHTML = '<p class="muted">Loading...</p>';
+      } else if (state === 'empty') {
+        card.innerHTML = '<p class="muted">No candidates found.</p>';
+      } else if (state === 'error') {
+        card.innerHTML = '<p class="muted">Failed to load.</p>';
+      } else {
+        card.innerHTML = [
+          '<div><strong>Maya Lin</strong> — Staff Systems Engineer</div>',
+          '<div><strong>Devon Brooks</strong> — Founding ML Engineer</div>',
+          '<div><strong>Priya Patel</strong> — Principal Frontend Engineer</div>',
+          '<div><strong>Tomasz Nowak</strong> — Distributed Systems Lead</div>',
+          '<div><strong>Elena Rostova</strong> — Product Designer</div>',
+        ].join('<hr/>');
+      }
+    }
+    document.querySelector('[data-testid="btn-loading"]')?.addEventListener('click', () => render('loading'));
+    document.querySelector('[data-testid="btn-empty"]')?.addEventListener('click', () => render('empty'));
+    document.querySelector('[data-testid="btn-error"]')?.addEventListener('click', () => render('error'));
+    document.querySelector('[data-testid="btn-loaded"]')?.addEventListener('click', () => render('loaded'));
+    render('loading');
+  </script>
+</body>
+</html>

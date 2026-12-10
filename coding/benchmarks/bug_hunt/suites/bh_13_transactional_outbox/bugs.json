@@ -1,0 +1,32 @@
+[
+  {
+    "bug_id": "stale-claim-fence", "file": "src/store.ts", "line_range": [64, 68],
+    "severity": "high", "category": "concurrency", "title": "Settle ignores the current claim stamp",
+    "keywords": ["claim stamp", "stale claim", "reclaimed row", "lease fence", "stale worker"],
+    "explanation": "Checking only the claimed state allows a slow worker to replace the outcome of a newer claim for the same row."
+  },
+  {
+    "bug_id": "dead-letter-threshold", "file": "src/store.ts", "line_range": [69, 71],
+    "severity": "high", "category": "state machine", "title": "Poison row never moves to dead letter",
+    "keywords": ["dead letter", "maxattempts", "retry limit", "poison row", "attempt limit"],
+    "explanation": "Each retry goes back to queued regardless of how many attempts have been used."
+  },
+  {
+    "bug_id": "shutdown-release", "file": "src/worker.ts", "line_range": [32, 52],
+    "severity": "medium", "category": "shutdown", "title": "Shutdown leaves unstarted rows claimed",
+    "keywords": ["unstarted rows", "release claims", "unprocessed rows", "remains claimed", "wait for lease"],
+    "explanation": "A stop between attempts exits the loop without releasing claims that this worker did not start, so they wait for lease expiry."
+  },
+  {
+    "bug_id": "stable-delivery-key", "file": "src/worker.ts", "line_range": [39, 46],
+    "severity": "high", "category": "idempotency", "title": "Delivery key changes on retry after a timeout",
+    "keywords": ["delivery key changes", "idempotency key", "claim stamp", "timeout after", "duplicate delivery"],
+    "explanation": "The key includes the claim stamp, which changes for every retry. A receiver that already committed the prior attempt cannot deduplicate it."
+  },
+  {
+    "bug_id": "retry-payload-alias", "file": "src/store.ts", "line_range": [58, 60],
+    "severity": "medium", "category": "aliasing", "title": "Shared payload mutation persists across retries",
+    "keywords": ["shared payload", "shallow copy", "payload mutation", "nested tags", "defensive copy"],
+    "explanation": "Returning a shallow copy of the claim hands the handler the stored payload and tag array, so attempt-local edits contaminate the retry."
+  }
+]

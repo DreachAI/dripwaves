@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alerts Settings Panel — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 24px 16px 96px;
+    }
+    .panel {
+      max-width: 760px;
+      width: 100%;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; }
+    .version-pill {
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+    .conflict-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      border-radius: 10px;
+      background: #fef3c7;
+      border: 1px solid #f59e0b;
+      color: #78350f;
+      font-size: 13px;
+    }
+    .conflict-banner[hidden] { display: none; }
+    .conflict-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pref-list {
+      display: flex;
+      flex-direction: column;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 0;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .row:last-child { border-bottom: none; }
+    .row-info { min-width: 0; }
+    .row-title { font-size: 14px; font-weight: 600; color: #0f172a; }
+    .row-desc { font-size: 13px; color: #475569; margin-top: 2px; }
+
+    .switch-btn {
+      position: relative;
+      width: 46px;
+      height: 26px;
+      border-radius: 999px;
+      border: 1px solid #94a3b8;
+      background: #cbd5e1;
+      cursor: pointer;
+      flex: 0 0 auto;
+      padding: 0;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+    .switch-btn[aria-checked="true"] {
+      background: #1d4ed8;
+      border-color: #1e40af;
+    }
+    .switch-btn:focus-visible,
+    .btn:focus-visible {
+      outline: 2px solid #1d4ed8;
+      outline-offset: 2px;
+    }
+    .switch-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+      transition: transform 0.14s ease;
+    }
+    .switch-btn[aria-checked="true"] .switch-thumb {
+      transform: translateX(20px);
+    }
+
+    .sim-box {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px dashed #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #334155;
+    }
+    .dirty-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      width: calc(100% - 32px);
+      max-width: 760px;
+      background: #0f172a;
+      color: #f8fafc;
+      border-radius: 12px;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28);
+    }
+    .dirty-bar[hidden] { display: none; }
+    .dirty-actions { display: flex; gap: 8px; }
+    .btn {
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .btn-primary { background: #2563eb; color: #ffffff; }
+    .btn-ghost { background: #1e293b; color: #f8fafc; border-color: #475569; }
+    .btn-warn { background: #92400e; color: #ffffff; }
+    .btn-outline { background: #ffffff; color: #78350f; border-color: #b45309; }
+    .save-status {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #14532d;
+      min-height: 20px;
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <div class="head">
+      <h1>Alert Preferences</h1>
+      <span class="version-pill" data-testid="settings-version">Revision v4</span>
+    </div>
+
+    <div class="conflict-banner" data-testid="conflict-banner" role="alert" hidden>
+      <span><strong>Stale revision conflict:</strong> Another teammate updated alert settings to v5.</span>
+      <div class="conflict-actions">
+        <button type="button" class="btn btn-outline" data-testid="conflict-reload">Reload latest</button>
+        <button type="button" class="btn btn-warn" data-testid="conflict-force">Overwrite anyway</button>
+      </div>
+    </div>
+
+    <div class="pref-list" data-testid="pref-list">
+      <div class="row" data-testid="pref-row">
+        <div class="row-info">
+          <div class="row-title" id="lbl-replies">Candidate Reply Alerts</div>
+          <div class="row-desc">Notify immediately when a shortlisted candidate replies to outreach.</div>
+        </div>
+        <button type="button" class="switch-btn" role="switch" aria-checked="true" aria-labelledby="lbl-replies" data-testid="toggle-replies" data-key="replies">
+          <span class="switch-thumb" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="row" data-testid="pref-row">
+        <div class="row-info">
+          <div class="row-title" id="lbl-digest">Daily Digest Email</div>
+          <div class="row-desc">Send a 9:00 AM summary of pipeline movements and pending reviews.</div>
+        </div>
+        <button type="button" class="switch-btn" role="switch" aria-checked="false" aria-labelledby="lbl-digest" data-testid="toggle-digest" data-key="digest">
+          <span class="switch-thumb" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="row" data-testid="pref-row">
+        <div class="row-info">
+          <div class="row-title" id="lbl-sla">SLA Escalation Ping</div>
+          <div class="row-desc">Escalate to hiring leads if candidate feedback is overdue by 48 hours.</div>
+        </div>
+        <button type="button" class="switch-btn" role="switch" aria-checked="true" aria-labelledby="lbl-sla" data-testid="toggle-sla" data-key="sla">
+          <span class="switch-thumb" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+
+    <label class="sim-box">
+      <input type="checkbox" data-testid="simulate-conflict" />
+      <span>Simulate stale server revision (409 conflict on next save)</span>
+    </label>
+
+    <div class="save-status" data-testid="save-status" aria-live="polite"></div>
+  </main>
+
+  <div class="dirty-bar" data-testid="dirty-bar" role="region" aria-label="Unsaved changes" hidden>
+    <span data-testid="dirty-summary">0 unsaved changes</span>
+    <div class="dirty-actions">
+      <button type="button" class="btn btn-ghost" data-testid="discard-btn">Discard</button>
+      <button type="button" class="btn btn-primary" data-testid="save-btn">Save changes</button>
+    </div>
+  </div>
+
+  <script type="module">
+    // @ts-check
+    /** @typedef {{ replies: boolean; digest: boolean; sla: boolean }} Prefs */
+
+    /** @type {Prefs} */
+    let saved = { replies: true, digest: false, sla: true };
+    /** @type {Prefs} */
+    let draft = { ...saved };
+    let revision = 4;
+
+    const switches = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[role="switch"]')]);
+    const dirtyBar = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="dirty-bar"]'));
+    const dirtySummary = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="dirty-summary"]'));
+    const conflictBanner = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="conflict-banner"]'));
+    const versionEl = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="settings-version"]'));
+    const saveStatus = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="save-status"]'));
+    const simConflict = /** @type {HTMLInputElement | null} */ (document.querySelector('[data-testid="simulate-conflict"]'));
+
+    function countDirty() {
+      /** @type {(keyof Prefs)[]} */
+      const keys = ['replies', 'digest', 'sla'];
+      return keys.filter((k) => draft[k] !== saved[k]).length;
+    }
+
+    function syncUi() {
+      for (const btn of switches) {
+        const key = /** @type {keyof Prefs} */ (btn.dataset.key);
+        btn.setAttribute('aria-checked', draft[key] ? 'true' : 'false');
+      }
+      const n = countDirty();
+      if (dirtyBar) dirtyBar.hidden = n === 0;
+      if (dirtySummary) dirtySummary.textContent = `${n} unsaved ${n === 1 ? 'change' : 'changes'}`;
+      if (versionEl) versionEl.textContent = `Revision v${revision}`;
+    }
+
+    /** @param {keyof Prefs} key */
+    function togglePref(key) {
+      draft[key] = !draft[key];
+      if (saveStatus) saveStatus.textContent = '';
+      syncUi();
+    }
+
+    for (const btn of switches) {
+      const key = /** @type {keyof Prefs} */ (btn.dataset.key);
+      btn.addEventListener('click', () => togglePref(key));
+    }
+
+    document.querySelector('[data-testid="discard-btn"]')?.addEventListener('click', () => {
+      draft = { ...saved };
+      if (conflictBanner) conflictBanner.hidden = true;
+      if (saveStatus) saveStatus.textContent = 'Reverted unsaved changes.';
+      syncUi();
+    });
+
+    document.querySelector('[data-testid="save-btn"]')?.addEventListener('click', () => {
+      if (simConflict?.checked) {
+        if (conflictBanner) conflictBanner.hidden = false;
+        if (saveStatus) saveStatus.textContent = '';
+        return;
+      }
+      saved = { ...draft };
+      revision += 1;
+      if (conflictBanner) conflictBanner.hidden = true;
+      if (saveStatus) saveStatus.textContent = `Saved revision v${revision}.`;
+      syncUi();
+    });
+
+    document.querySelector('[data-testid="conflict-reload"]')?.addEventListener('click', () => {
+      revision += 1;
+      saved = { replies: true, digest: true, sla: false };
+      draft = { ...saved };
+      if (simConflict) simConflict.checked = false;
+      if (conflictBanner) conflictBanner.hidden = true;
+      if (saveStatus) saveStatus.textContent = `Reloaded server revision v${revision}.`;
+      syncUi();
+    });
+
+    document.querySelector('[data-testid="conflict-force"]')?.addEventListener('click', () => {
+      revision += 2;
+      saved = { ...draft };
+      if (simConflict) simConflict.checked = false;
+      if (conflictBanner) conflictBanner.hidden = true;
+      if (saveStatus) saveStatus.textContent = `Overwrote settings at revision v${revision}.`;
+      syncUi();
+    });
+
+    syncUi();
+  </script>
+</body>
+</html>

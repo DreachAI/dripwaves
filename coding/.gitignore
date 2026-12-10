@@ -13,6 +13,7 @@ data/processed/
 checkpoints/
 runs/
 *.jsonl
+!benchmarks/oss_benchmarks/*.jsonl
 *.parquet
 *.safetensors
 *.pt

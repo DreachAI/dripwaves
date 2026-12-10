@@ -1,0 +1,203 @@
+{
+  "suite": "dripwaves_ts_perf_v1",
+  "version": "1.0.0",
+  "description": "15 self-contained, zero-external-dep strict-TypeScript performance & lowest-latency benchmark tasks (5 Easy, 5 Medium, 5 Hard). Correctness is gated first (tsc --noEmit + zero any + correctness.test.mjs + golden checksum), then candidates are ranked by p50_ms / p95_ms latency and speedup_vs_baseline.",
+  "tasks": [
+    {
+      "task_id": "perf_01_dedupe_records",
+      "title": "Deduplicate Tenant/Email Records",
+      "tier": "easy",
+      "workload_summary": "50,000 objects",
+      "suite_dir": "suites/perf_01_dedupe_records",
+      "exports": ["RecordItem", "dedupeRecords"],
+      "baseline_pattern": "O(N^2) array .includes() / .indexOf() linear scan dedupe",
+      "target_pattern": "O(N) nested Map / Set index with fast ASCII lowercasing",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `dedupeRecords(records: readonly RecordItem[]): RecordItem[]` in strict TypeScript (zero `any`, zero external deps). Deduplicate by composite key `(tenantId, email.toLowerCase())`. For duplicate keys, keep the record with the strictly higher `updatedAt`, tie-breaking by strictly higher `score`, then earliest seen. Preserve first-seen key order in the output without mutating inputs."
+    },
+    {
+      "task_id": "perf_02_log_line_scanner",
+      "title": "Structured Log Line Scanner",
+      "tier": "easy",
+      "workload_summary": "100,000 lines",
+      "suite_dir": "suites/perf_02_log_line_scanner",
+      "exports": ["LogLevel", "LogFilter", "MatchedLogEntry", "LogScanResult", "scanLogLines"],
+      "baseline_pattern": "split(/\\r?\\n/) + per-line RegExp field extraction",
+      "target_pattern": "Zero-split O(N) monotonic indexOf + charCodeAt field scanner",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `scanLogLines(rawLog: string, filter: LogFilter): LogScanResult` in strict TypeScript (zero `any`, zero external deps). Parse non-empty lines containing space-delimited `level=`, `service=`, `reqId=`, `latencyMs=`, `status=` fields (word-boundary matched, first occurrence per line). Filter by `filter.levels`, exact `filter.service`, and `latencyMs >= filter.minLatencyMs`, returning exact counts, latency aggregates, and ordered matched entries."
+    },
+    {
+      "task_id": "perf_03_csv_fast_parse",
+      "title": "RFC-4180 Fast CSV Parser",
+      "tier": "easy",
+      "workload_summary": "50,000 rows",
+      "suite_dir": "suites/perf_03_csv_fast_parse",
+      "exports": ["parseCsv"],
+      "baseline_pattern": "Two-pass char concatenation record split + RegExp cell parser",
+      "target_pattern": "Single-pass charCodeAt + slice state-machine parser",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `parseCsv(input: string): string[][]` in strict TypeScript (zero `any`, zero external deps). Implement RFC-4180 CSV parsing with quoted fields, escaped quotes (`\"\"`), embedded commas and newlines inside quotes, LF and CRLF normalization, empty input returning `[]`, and no phantom trailing empty row after a final newline."
+    },
+    {
+      "task_id": "perf_04_lru_cache_ops",
+      "title": "O(1) LRU Cache Operations",
+      "tier": "easy",
+      "workload_summary": "200,000 ops",
+      "suite_dir": "suites/perf_04_lru_cache_ops",
+      "exports": ["LruCache"],
+      "baseline_pattern": "Array-backed linear scan + splice/shift LRU cache",
+      "target_pattern": "O(1) Map + typed-array intrusive doubly-linked list LRU cache",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `LruCache<K, V>` (`capacity`, `size`, `has`, `get`, `set`, `delete`, `clear`, `keys`) in strict TypeScript (zero `any`, zero external deps). Reject negative or non-integer capacity with `RangeError`, treat capacity 0 as no-op storage, keep `has()` non-mutating, promote on `get()`/`set()`, evict LRU on overflow, and return keys in LRU-to-MRU order from `keys()`."
+    },
+    {
+      "task_id": "perf_05_string_template_batch",
+      "title": "Batch String Template Renderer",
+      "tier": "easy",
+      "workload_summary": "100,000 renders",
+      "suite_dir": "suites/perf_05_string_template_batch",
+      "exports": ["TemplateValue", "TemplateContext", "RenderJob", "compileTemplate", "renderBatch"],
+      "baseline_pattern": "Repeated RegExp compilation + chained .replace() HTML escaping per render",
+      "target_pattern": "Precompiled literal/slot segments + pre-split paths + fast charCode HTML escaper",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `compileTemplate(template)` and `renderBatch(templates, jobs)` in strict TypeScript (zero `any`, zero external deps). Support HTML-escaped `{{path|fallback}}` and raw `{{{path|fallback}}}` interpolation with dotted nested path traversal, null/undefined fallback handling, primitive stringification, and empty output for object leaf values."
+    },
+    {
+      "task_id": "perf_06_nplus1_batch_join",
+      "title": "Batch Application Hydration Join",
+      "tier": "medium",
+      "workload_summary": "20,000 records",
+      "suite_dir": "suites/perf_06_nplus1_batch_join",
+      "exports": [
+        "WorkspaceRow",
+        "CompanyRow",
+        "PersonRow",
+        "NoteRow",
+        "ApplicationRow",
+        "HydratedApplication",
+        "HydrationInput",
+        "hydrateApplications"
+      ],
+      "baseline_pattern": "N+1 .find() and .filter() loops inside application hydration",
+      "target_pattern": "Single-pass Map hash join + single-pass note aggregation",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `hydrateApplications(input: HydrationInput): HydratedApplication[]` in strict TypeScript (zero `any`, zero external deps). Join applications against workspaces, people, optional companies, and notes (computing `noteCount` and `latestNoteAt`), skipping missing workspace/person or archived workspaces unless `includeArchived` is true, preserving input order."
+    },
+    {
+      "task_id": "perf_07_radix_route_matcher",
+      "title": "HTTP Radix Route Matcher",
+      "tier": "medium",
+      "workload_summary": "200 routes x 100,000 lookups",
+      "suite_dir": "suites/perf_07_radix_route_matcher",
+      "exports": ["RouteDef", "RouteRequest", "RouteMatch", "RouteMatcher", "matchRoutesBatch"],
+      "baseline_pattern": "Linear per-lookup scan over compiled RegExp route table",
+      "target_pattern": "Per-method exact static Map + segment radix trie with static > param > wildcard priority",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `RouteMatcher` (`add`, `match`) and `matchRoutesBatch` in strict TypeScript (zero `any`, zero external deps). Normalize query strings and trailing slashes, support static segments, `:param` segments, and trailing `*wildcard` segments with strict segment-wise priority static > param > wildcard and registration-order tie breaking."
+    },
+    {
+      "task_id": "perf_08_streaming_sse_parser",
+      "title": "Streaming SSE Byte-Chunk Parser",
+      "tier": "medium",
+      "workload_summary": "50,000 events",
+      "suite_dir": "suites/perf_08_streaming_sse_parser",
+      "exports": ["SseEvent", "SseParser", "parseSseStream"],
+      "baseline_pattern": "String concatenation + regex split + quadratic splice line queue",
+      "target_pattern": "Offset-cursor compacting Uint8Array buffer + single-decode cursor line parser",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `SseParser` (`push`, `flush`) and `parseSseStream(chunks)` in strict TypeScript (zero `any`, zero external deps). Handle arbitrary UTF-8 chunk splits, leading BOM, LF/CRLF/CR line endings across chunk boundaries, comments (`:`), multi-line `data:` joining, `event`, `id` (ignoring NUL), and non-negative integer `retry`."
+    },
+    {
+      "task_id": "perf_09_minhash_shingles",
+      "title": "Rolling MinHash Shingle Signatures",
+      "tier": "medium",
+      "workload_summary": "5,000 documents",
+      "suite_dir": "suites/perf_09_minhash_shingles",
+      "exports": ["SHINGLE_BASE", "computeMinHashSignatures"],
+      "baseline_pattern": "Regex normalization + string.slice() Set<string> + O(k) re-hashing per shingle",
+      "target_pattern": "Single-pass charCode normalization + O(1) rolling mod-2^32 polynomial MinHash",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `computeMinHashSignatures(docs, k, numHashes, seedsA, seedsB)` in strict TypeScript (zero `any`, zero external deps). Match exact bit-for-bit MinHash signatures over trimmed, lowercased, single-spaced text using the exact mod-2^32 polynomial shingle hash with `SHINGLE_BASE = 16777619` and affine permutations `(Math.imul(seedsA[m], h) + seedsB[m]) >>> 0`."
+    },
+    {
+      "task_id": "perf_10_batch_schema_validator",
+      "title": "Compiled Batch Schema Validator",
+      "tier": "medium",
+      "workload_summary": "50,000 payloads",
+      "suite_dir": "suites/perf_10_batch_schema_validator",
+      "exports": [
+        "SchemaNode",
+        "ValidationError",
+        "ValidationResult",
+        "BatchValidationSummary",
+        "compileValidator",
+        "validateBatch"
+      ],
+      "baseline_pattern": "Deep-clone per payload + dynamic schema tree interpretation + per-check RegExp",
+      "target_pattern": "Compiled zero-allocation fast-path validator + lazy error collector",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `compileValidator(schema)` and `validateBatch(schema, payloads)` in strict TypeScript (zero `any`, zero external deps). Preserve exact validation semantics, error paths, error codes (`type`, `integer`, `min`, `max`, `minLength`, `maxLength`, `pattern`, `enum`, `minItems`, `maxItems`, `required`, `additionalProperty`), and deterministic `errorDigest`."
+    },
+    {
+      "task_id": "perf_11_inverted_fts_bm25",
+      "title": "Inverted Index BM25 Search with WAND",
+      "tier": "hard",
+      "workload_summary": "10,000 docs x 200 queries",
+      "suite_dir": "suites/perf_11_inverted_fts_bm25",
+      "exports": ["Bm25Document", "Bm25Hit", "Bm25Index", "runBm25Queries"],
+      "baseline_pattern": "Full-corpus document scan + sort on every query",
+      "target_pattern": "Typed-array inverted postings + WAND upper-bound pruning + galloping skip + top-K min-heap",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `Bm25Index` (`constructor`, `search`) and `runBm25Queries` in strict TypeScript (zero `any`, zero external deps). Match exact lowercase ASCII alphanumeric tokenization, Lucene BM25 IDF `Math.log(1 + (N - df + 0.5) / (df + 0.5))`, standard Okapi BM25 TF scoring (`k1=1.2`, `b=0.75`), descending score order, and ascending `id` tie-breaking."
+    },
+    {
+      "task_id": "perf_12_myers_line_diff",
+      "title": "Myers Optimal Line Diff",
+      "tier": "hard",
+      "workload_summary": "5,000-line files",
+      "suite_dir": "suites/perf_12_myers_line_diff",
+      "exports": ["DiffOpKind", "DiffOp", "diffLines"],
+      "baseline_pattern": "O(N*M) bottom-up DP LCS table diff",
+      "target_pattern": "Common prefix/suffix trimming + line interning + Myers O((N+M)D) shortest edit script",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `diffLines(a: readonly string[], b: readonly string[]): DiffOp[]` in strict TypeScript (zero `any`, zero external deps). Return an exact minimum-edit-distance sequence of `{ op: 'equal' | 'delete' | 'insert', line }` operations that reconstructs both `a` and `b` exactly."
+    },
+    {
+      "task_id": "perf_13_keyset_btree_index",
+      "title": "Mutable Keyset-Paginated B-Tree Index",
+      "tier": "hard",
+      "workload_summary": "50,000 rows x 1,000 ops",
+      "suite_dir": "suites/perf_13_keyset_btree_index",
+      "exports": ["TableRow", "KeysetCursor", "TableOp", "KeysetTable", "runKeysetWorkload"],
+      "baseline_pattern": "Full table scan + filter + sort + slice on every queryPage",
+      "target_pattern": "Per-tenant sorted chunked B-tree index with O(log N) binary search seek/update",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `KeysetTable` (`upsert`, `delete`, `queryPage`) and `runKeysetWorkload` in strict TypeScript (zero `any`, zero external deps). Maintain unique primary key `id` across upserts (including score/tenant changes) and deletes, serving keyset-paginated pages ordered by `(score DESC, id DESC)` strictly after `cursor`."
+    },
+    {
+      "task_id": "perf_14_json_canonical_hash",
+      "title": "Streaming Canonical JSON 64-bit Hash",
+      "tier": "hard",
+      "workload_summary": "30,000 nested objects",
+      "suite_dir": "suites/perf_14_json_canonical_hash",
+      "exports": ["JsonValue", "canonicalJson", "canonicalHash", "canonicalHashBatch"],
+      "baseline_pattern": "Recursive object cloning + JSON.stringify + TextEncoder + BigInt FNV-1a",
+      "target_pattern": "Zero-clone, zero-JSON-string, pure int32 streaming 64-bit FNV-1a serializer/hasher",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `canonicalJson`, `canonicalHash`, and `canonicalHashBatch` in strict TypeScript (zero `any`, zero external deps). Serialize canonical JSON (keys sorted by UTF-16 code units, no whitespace, `undefined` object properties omitted, `undefined` array items as `null`, `-0` -> `0`, non-finite numbers -> `null`, exact JSON string escaping) and compute its bit-exact 16-hex-char 64-bit FNV-1a digest over UTF-8 bytes."
+    },
+    {
+      "task_id": "perf_15_dag_topo_scheduler",
+      "title": "Priority DAG Topological Scheduler",
+      "tier": "hard",
+      "workload_summary": "20,000 nodes, 100,000 edges",
+      "suite_dir": "suites/perf_15_dag_topo_scheduler",
+      "exports": ["DagInput", "ScheduleResult", "scheduleDag"],
+      "baseline_pattern": "O(V^2 + E) JS adjacency array + repeated full-node ready scan",
+      "target_pattern": "CSR typed-array adjacency + Kahn's in-degree array + typed-array binary max-heap",
+      "min_expected_speedup": 5.0,
+      "prompt": "Optimize `scheduleDag(input: DagInput): ScheduleResult` in strict TypeScript (zero `any`, zero external deps). Compute the deterministic priority topological order picking at each step the ready node (`inDegree === 0`) with highest `priorities[u]`, tie-breaking by smallest `u`. Handle duplicate edges and return `{ ok: false, order: new Int32Array(0) }` on cycles."
+    }
+  ]
+}

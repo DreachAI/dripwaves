@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Diff Viewer — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 18px 16px;
+    }
+    .shell {
+      max-width: 1380px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .diff-card {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .diff-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: #f8fafc;
+      border-bottom: 1px solid #cbd5e1;
+    }
+    .file-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .stat-add {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #14532d;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-del {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #fee2e2;
+      color: #7f1d1d;
+      font-variant-numeric: tabular-nums;
+    }
+    .mode-group {
+      display: inline-flex;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .mode-btn {
+      border: none;
+      background: #ffffff;
+      color: #1e293b;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-btn[aria-pressed="true"] {
+      background: #0f172a;
+      color: #ffffff;
+    }
+    .mode-btn:focus-visible,
+    .hunk-btn:focus-visible {
+      outline: 2px solid #1d4ed8;
+      outline-offset: -2px;
+    }
+
+    .split-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      width: 100%;
+    }
+    .split-grid[hidden],
+    .unified-wrap[hidden] {
+      display: none;
+    }
+    .pane {
+      min-width: 0;
+      overflow-x: auto;
+      border-right: 1px solid #cbd5e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    .pane:last-child {
+      border-right: none;
+    }
+    .pane-head {
+      padding: 6px 12px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+    }
+    .code-table {
+      min-width: 960px;
+      width: max-content;
+    }
+    .code-line {
+      display: grid;
+      grid-template-columns: 44px 20px 1fr;
+      align-items: stretch;
+      white-space: pre;
+    }
+    .unified-wrap .code-line {
+      grid-template-columns: 44px 44px 20px 1fr;
+    }
+    .line-num {
+      text-align: right;
+      padding: 1px 8px;
+      color: #475569;
+      background: #f8fafc;
+      border-right: 1px solid #e2e8f0;
+      user-select: none;
+      font-variant-numeric: tabular-nums;
+    }
+    .line-sigil {
+      text-align: center;
+      padding: 1px 0;
+      font-weight: 700;
+      user-select: none;
+    }
+    .line-code {
+      padding: 1px 12px 1px 4px;
+    }
+    .line-ctx { background: #ffffff; color: #0f172a; }
+    .line-add { background: #dcfce7; color: #14532d; }
+    .line-add .line-num { background: #bbf7d0; color: #14532d; }
+    .line-del { background: #fee2e2; color: #7f1d1d; }
+    .line-del .line-num { background: #fecaca; color: #7f1d1d; }
+    .line-empty { background: #f1f5f9; color: #64748b; }
+
+    .hunk-bar {
+      background: #e0f2fe;
+      border-top: 1px solid #bae6fd;
+      border-bottom: 1px solid #bae6fd;
+      padding: 5px 12px;
+    }
+    .hunk-btn {
+      border: 1px solid #0284c7;
+      background: #ffffff;
+      color: #0c4a6e;
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .kw { color: #1d4ed8; font-weight: 600; }
+    .str { color: #6d28d9; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="diff-card" aria-label="Code diff viewer">
+      <header class="diff-toolbar">
+        <div class="file-meta">
+          <span>coding/sandbox/workdesk/base/execute.ts</span>
+          <span class="stat-add">+4</span>
+          <span class="stat-del">-3</span>
+        </div>
+        <div class="mode-group" role="group" aria-label="Diff view mode">
+          <button type="button" class="mode-btn" data-testid="mode-split" aria-pressed="true">Split</button>
+          <button type="button" class="mode-btn" data-testid="mode-unified" aria-pressed="false">Unified</button>
+        </div>
+      </header>
+
+      <div class="hunk-bar">
+        <button type="button" class="hunk-btn" data-testid="hunk-toggle" aria-expanded="false">
+          Expand 4 unchanged context lines (lines 4–7)
+        </button>
+      </div>
+
+      <div class="split-grid" data-testid="split-view">
+        <div class="pane" data-testid="diff-pane-left" aria-label="Original code">
+          <div class="pane-head">Base (a/base/execute.ts)</div>
+          <div class="code-table" data-testid="left-lines"></div>
+        </div>
+        <div class="pane" data-testid="diff-pane-right" aria-label="Modified code">
+          <div class="pane-head">Modified (b/base/execute.ts)</div>
+          <div class="code-table" data-testid="right-lines"></div>
+        </div>
+      </div>
+
+      <div class="unified-wrap pane" data-testid="diff-pane-unified" hidden aria-label="Unified diff">
+        <div class="pane-head">Unified diff (a/base/execute.ts → b/base/execute.ts)</div>
+        <div class="code-table" data-testid="unified-lines"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    // @ts-check
+    /** @typedef {{ kind: 'ctx' | 'del' | 'add' | 'empty'; oldNum: number | null; newNum: number | null; text: string; collapsible?: boolean }} DiffRow */
+
+    /** @type {{ left: DiffRow; right: DiffRow }[]} */
+    const SPLIT_ROWS = [
+      {
+        left: { kind: 'ctx', oldNum: 1, newNum: 1, text: 'export async function executeOp<I, O>(pool: Pool, op: Op<I, O>, input: I, meta: RequestMeta): Promise<O> {' },
+        right: { kind: 'ctx', oldNum: 1, newNum: 1, text: 'export async function executeOp<I, O>(pool: Pool, op: Op<I, O>, input: I, meta: RequestMeta): Promise<O> {' },
+      },
+      {
+        left: { kind: 'del', oldNum: 2, newNum: null, text: '  const client = await pool.connect(); // legacy non-serialized path without idempotency lock guard or audit trace' },
+        right: { kind: 'add', oldNum: null, newNum: 2, text: '  return await pool.withTransaction({ isolation: "serializable", retryKey: meta.retryKey }, async (tx) => {' },
+      },
+      {
+        left: { kind: 'del', oldNum: 3, newNum: null, text: '  const result = await op.run(client, input);' },
+        right: { kind: 'add', oldNum: null, newNum: 3, text: '    const verified = await op.validate(tx, input, meta.actorId);' },
+      },
+      {
+        left: { kind: 'ctx', oldNum: 4, newNum: 4, text: '  // unchanged context: assert tenant scope and record structured audit ledger row before commit', collapsible: true },
+        right: { kind: 'ctx', oldNum: 4, newNum: 4, text: '  // unchanged context: assert tenant scope and record structured audit ledger row before commit', collapsible: true },
+      },
+      {
+        left: { kind: 'ctx', oldNum: 5, newNum: 5, text: '  const tenantId = requireTenantScope(meta);', collapsible: true },
+        right: { kind: 'ctx', oldNum: 5, newNum: 5, text: '  const tenantId = requireTenantScope(meta);', collapsible: true },
+      },
+      {
+        left: { kind: 'ctx', oldNum: 6, newNum: 6, text: '  const startedAt = Date.now();', collapsible: true },
+        right: { kind: 'ctx', oldNum: 6, newNum: 6, text: '  const startedAt = Date.now();', collapsible: true },
+      },
+      {
+        left: { kind: 'ctx', oldNum: 7, newNum: 7, text: '  metrics.increment("op.started", { op: op.name, tenantId });', collapsible: true },
+        right: { kind: 'ctx', oldNum: 7, newNum: 7, text: '  metrics.increment("op.started", { op: op.name, tenantId });', collapsible: true },
+      },
+      {
+        left: { kind: 'del', oldNum: 8, newNum: null, text: '  client.release(); return result;' },
+        right: { kind: 'add', oldNum: null, newNum: 8, text: '    const result = await op.run(tx, verified);' },
+      },
+      {
+        left: { kind: 'empty', oldNum: null, newNum: null, text: '' },
+        right: { kind: 'add', oldNum: null, newNum: 9, text: '    await writeAuditLedger(tx, op.name, meta, startedAt); return result; });' },
+      },
+      {
+        left: { kind: 'ctx', oldNum: 9, newNum: 10, text: '}' },
+        right: { kind: 'ctx', oldNum: 9, newNum: 10, text: '}' },
+      },
+    ];
+
+    /** @type {'split' | 'unified'} */
+    let mode = 'split';
+    let expanded = false;
+
+    const splitView = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="split-view"]'));
+    const unifiedView = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="diff-pane-unified"]'));
+    const leftPane = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="diff-pane-left"]'));
+    const rightPane = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="diff-pane-right"]'));
+    const leftLines = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="left-lines"]'));
+    const rightLines = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="right-lines"]'));
+    const unifiedLines = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="unified-lines"]'));
+    const btnSplit = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="mode-split"]'));
+    const btnUnified = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="mode-unified"]'));
+    const hunkToggle = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="hunk-toggle"]'));
+
+    /** @param {string} s */
+    function esc(s) {
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    /** @param {DiffRow} row @param {'old' | 'new'} side */
+    function renderSplitLine(row, side) {
+      const num = side === 'old' ? row.oldNum : row.newNum;
+      const sigil = row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ';
+      const testid = row.kind === 'add' ? 'line-add' : row.kind === 'del' ? 'line-del' : 'line-ctx';
+      return `<div class="code-line line-${row.kind}" data-testid="${testid}" data-collapsed-row="${row.collapsible ? '1' : '0'}"><span class="line-num" data-testid="line-num">${num ?? ''}</span><span class="line-sigil">${sigil}</span><span class="line-code">${esc(row.text)}</span></div>`;
+    }
+
+    function render() {
+      const visiblePairs = SPLIT_ROWS.filter((p) => expanded || !p.left.collapsible);
+
+      if (leftLines) {
+        leftLines.innerHTML = visiblePairs.map((p) => renderSplitLine(p.left, 'old')).join('');
+      }
+      if (rightLines) {
+        rightLines.innerHTML = visiblePairs.map((p) => renderSplitLine(p.right, 'new')).join('');
+      }
+      if (unifiedLines) {
+        /** @type {string[]} */
+        const uHtml = [];
+        for (const p of visiblePairs) {
+          if (p.left.kind === 'ctx') {
+            uHtml.push(`<div class="code-line line-ctx" data-testid="line-ctx"><span class="line-num" data-testid="line-num">${p.left.oldNum ?? ''}</span><span class="line-num">${p.right.newNum ?? ''}</span><span class="line-sigil"> </span><span class="line-code">${esc(p.left.text)}</span></div>`);
+          } else {
+            if (p.left.kind === 'del') {
+              uHtml.push(`<div class="code-line line-del" data-testid="line-del"><span class="line-num" data-testid="line-num">${p.left.oldNum ?? ''}</span><span class="line-num"></span><span class="line-sigil">-</span><span class="line-code">${esc(p.left.text)}</span></div>`);
+            }
+            if (p.right.kind === 'add') {
+              uHtml.push(`<div class="code-line line-add" data-testid="line-add"><span class="line-num"></span><span class="line-num" data-testid="line-num">${p.right.newNum ?? ''}</span><span class="line-sigil">+</span><span class="line-code">${esc(p.right.text)}</span></div>`);
+            }
+          }
+        }
+        unifiedLines.innerHTML = uHtml.join('');
+      }
+
+      if (splitView) splitView.hidden = mode !== 'split';
+      if (unifiedView) unifiedView.hidden = mode !== 'unified';
+      btnSplit?.setAttribute('aria-pressed', mode === 'split' ? 'true' : 'false');
+      btnUnified?.setAttribute('aria-pressed', mode === 'unified' ? 'true' : 'false');
+      if (hunkToggle) {
+        hunkToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        hunkToggle.textContent = expanded
+          ? 'Collapse 4 unchanged context lines (lines 4–7)'
+          : 'Expand 4 unchanged context lines (lines 4–7)';
+      }
+    }
+
+    let syncing = false;
+    /** @param {HTMLElement | null} src @param {HTMLElement | null} dst */
+    function syncScroll(src, dst) {
+      if (!src || !dst || syncing) return;
+      syncing = true;
+      dst.scrollLeft = src.scrollLeft;
+      requestAnimationFrame(() => {
+        syncing = false;
+      });
+    }
+
+    leftPane?.addEventListener('scroll', () => syncScroll(leftPane, rightPane));
+    rightPane?.addEventListener('scroll', () => syncScroll(rightPane, leftPane));
+
+    btnSplit?.addEventListener('click', () => {
+      mode = 'split';
+      render();
+    });
+    btnUnified?.addEventListener('click', () => {
+      mode = 'unified';
+      render();
+    });
+    hunkToggle?.addEventListener('click', () => {
+      expanded = !expanded;
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>

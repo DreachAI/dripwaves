@@ -1,0 +1,32 @@
+[
+  {
+    "bug_id": "label-set",
+    "file": "src/draft.ts",
+    "line_range": [48, 50],
+    "severity": "medium",
+    "category": "validation",
+    "title": "Duplicate labels break set equality",
+    "keywords": ["duplicate labels", "set equality", "duplicate entries", "deduplicate", "duplicate array"],
+    "explanation": "Length and one-sided membership compare arrays rather than sets. Duplicate labels can reject equal sets or make different sets look equal."
+  },
+  {
+    "bug_id": "concurrent-save",
+    "file": "src/repository.ts",
+    "line_range": [42, 54],
+    "severity": "high",
+    "category": "concurrency",
+    "title": "Concurrent saves can increment the same revision",
+    "keywords": ["concurrent saves", "check-then-act", "revision race", "during preflight", "lost update", "recheck revision"],
+    "explanation": "Two calls can pass the same revision check before asynchronous preflight and both write revision N+1."
+  },
+  {
+    "bug_id": "partial-mutation",
+    "file": "src/repository.ts",
+    "line_range": [50, 51],
+    "severity": "high",
+    "category": "atomicity",
+    "title": "Rejected transition leaves a partial mutation",
+    "keywords": ["partial mutation", "title before", "rejected transition", "invalid transition", "mutates title"],
+    "explanation": "Save sets the stored title before validating the transition. A rejected save changes the title without advancing the revision."
+  }
+]

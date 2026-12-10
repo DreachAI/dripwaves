@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recruiting Candidate Table — Gold</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 20px 16px;
+    }
+    .shell {
+      max-width: 1380px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+    }
+    .selection-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: #0c4a6e;
+      font-variant-numeric: tabular-nums;
+    }
+    .table-scroll {
+      width: 100%;
+      max-width: 100%;
+      height: 520px;
+      overflow: auto;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+      position: relative;
+    }
+    table {
+      border-collapse: separate;
+      border-spacing: 0;
+      width: 100%;
+      min-width: 980px;
+    }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e2e8f0;
+      text-align: left;
+      font-size: 13px;
+      white-space: nowrap;
+      background: #ffffff;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      background: #f1f5f9;
+      color: #1e293b;
+      font-weight: 600;
+      border-bottom: 1px solid #cbd5e1;
+    }
+    .col-check {
+      width: 42px;
+      min-width: 42px;
+      text-align: center;
+    }
+    .col-name {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      min-width: 185px;
+      font-weight: 600;
+      color: #0f172a;
+      background: #ffffff;
+      box-shadow: 2px 0 0 #e2e8f0;
+    }
+    thead th.col-name {
+      z-index: 4;
+      background: #f1f5f9;
+    }
+    tbody tr:hover td {
+      background: #f8fafc;
+    }
+    tbody tr.selected td {
+      background: #eff6ff;
+    }
+    .col-score {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+    }
+    .sort-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sort-btn:focus-visible {
+      outline: 2px solid #1d4ed8;
+      outline-offset: 2px;
+    }
+    .stage-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .stage-badge.offer { background: #dcfce7; color: #14532d; }
+    .stage-badge.onsite { background: #dbeafe; color: #1e3a8a; }
+    .stage-badge.screen { background: #fef3c7; color: #78350f; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="toolbar">
+      <h1>Recruiting Candidate Pipeline (50 Candidates)</h1>
+      <span class="selection-pill" data-testid="selected-count" aria-live="polite">0 selected</span>
+    </div>
+
+    <div class="table-scroll" data-testid="table-scroll" tabindex="0" aria-label="Candidates table">
+      <table data-testid="cand-table">
+        <thead>
+          <tr>
+            <th class="col-check">
+              <input type="checkbox" data-testid="select-all" aria-label="Select all candidates" />
+            </th>
+            <th class="col-name">Candidate</th>
+            <th>Role</th>
+            <th>Location</th>
+            <th data-testid="th-score" aria-sort="none">
+              <button type="button" class="sort-btn" data-testid="sort-score">Score ⇅</button>
+            </th>
+            <th>Stage</th>
+            <th>Comp Target</th>
+            <th>Last Active</th>
+          </tr>
+        </thead>
+        <tbody data-testid="table-body"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <script type="module">
+    // @ts-check
+    /** @typedef {{ id: number; name: string; role: string; location: string; score: number; stage: string; comp: string; active: string }} Candidate */
+
+    const FIRST = ['Maya', 'Devon', 'Priya', 'Tomasz', 'Elena', 'Marcus', 'Hannah', 'Kenji', 'Sofia', 'Liam'];
+    const LAST = ['Lin', 'Brooks', 'Patel', 'Nowak', 'Rostova', 'Chen', 'Okafor', 'Tanaka', 'Mendez', 'Vance'];
+    const ROLES = ['Staff Systems Eng', 'Founding ML Eng', 'Principal Frontend', 'Distributed Lead', 'Infra Engineer'];
+    const LOCS = ['San Francisco, CA', 'New York, NY', 'Seattle, WA', 'Austin, TX', 'Remote (US)'];
+    const STAGES = ['Screen', 'Onsite', 'Offer', 'Sourced', 'Review'];
+
+    /** @type {Candidate[]} */
+    const rows = Array.from({ length: 50 }, (_, idx) => {
+      const id = idx + 1;
+      const score = 55 + ((idx * 17 + 11) % 45);
+      return {
+        id,
+        name: `${FIRST[idx % FIRST.length]} ${LAST[Math.floor(idx / 5) % LAST.length]} #${id}`,
+        role: ROLES[idx % ROLES.length],
+        location: LOCS[idx % LOCS.length],
+        score,
+        stage: STAGES[idx % STAGES.length],
+        comp: `$${185 + (idx % 9) * 15}k`,
+        active: `${1 + (idx % 14)}h ago`,
+      };
+    });
+
+    /** @type {Set<number>} */
+    const selected = new Set();
+    /** @type {'none' | 'descending' | 'ascending'} */
+    let sortDir = 'none';
+
+    const tbody = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="table-body"]'));
+    const selectAll = /** @type {HTMLInputElement | null} */ (document.querySelector('[data-testid="select-all"]'));
+    const selectedCount = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="selected-count"]'));
+    const sortBtn = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid="sort-score"]'));
+    const thScore = /** @type {HTMLElement | null} */ (document.querySelector('[data-testid="th-score"]'));
+
+    function updateCounter() {
+      if (selectedCount) selectedCount.textContent = `${selected.size} selected`;
+      if (selectAll) {
+        selectAll.checked = selected.size === rows.length;
+        selectAll.indeterminate = selected.size > 0 && selected.size < rows.length;
+      }
+    }
+
+    function render() {
+      if (!tbody) return;
+      const ordered = [...rows];
+      if (sortDir === 'descending') ordered.sort((a, b) => b.score - a.score || a.id - b.id);
+      else if (sortDir === 'ascending') ordered.sort((a, b) => a.score - b.score || a.id - b.id);
+
+      tbody.innerHTML = ordered.map((r) => {
+        const isSel = selected.has(r.id);
+        const cls = r.stage.toLowerCase();
+        return `
+          <tr data-testid="cand-row" data-id="${r.id}" class="${isSel ? 'selected' : ''}">
+            <td class="col-check">
+              <input type="checkbox" data-testid="row-select" data-id="${r.id}" ${isSel ? 'checked' : ''} aria-label="Select ${r.name}" />
+            </td>
+            <td class="col-name" data-testid="col-name">${r.name}</td>
+            <td>${r.role}</td>
+            <td>${r.location}</td>
+            <td class="col-score" data-testid="col-score">${r.score}</td>
+            <td><span class="stage-badge ${cls}">${r.stage}</span></td>
+            <td>${r.comp}</td>
+            <td>${r.active}</td>
+          </tr>`;
+      }).join('');
+
+      if (thScore) thScore.setAttribute('aria-sort', sortDir);
+      if (sortBtn) {
+        sortBtn.textContent = sortDir === 'descending' ? 'Score ↓' : sortDir === 'ascending' ? 'Score ↑' : 'Score ⇅';
+      }
+      updateCounter();
+    }
+
+    tbody?.addEventListener('change', (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLInputElement) || target.dataset.testid !== 'row-select') return;
+      const id = Number(target.dataset.id);
+      if (target.checked) selected.add(id);
+      else selected.delete(id);
+      target.closest('tr')?.classList.toggle('selected', target.checked);
+      updateCounter();
+    });
+
+    selectAll?.addEventListener('change', () => {
+      if (selectAll.checked) {
+        for (const r of rows) selected.add(r.id);
+      } else {
+        selected.clear();
+      }
+      render();
+    });
+
+    sortBtn?.addEventListener('click', () => {
+      sortDir = sortDir === 'descending' ? 'ascending' : 'descending';
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>

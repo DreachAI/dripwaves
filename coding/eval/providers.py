@@ -20,6 +20,15 @@ BASE_URLS = {
 }
 DEFAULT_MAX_TOKENS = 32_768
 
+# List USD per million (input, output) tokens, used when neither the stream nor the caller states a price.
+# Keyed by the model name after any router prefix (`google/gemini-4-neon` -> `gemini-4-neon`).
+MODEL_PRICES = {
+    "gemini-4-neon": (0.50, 3.00),
+    "gemini-4-hydrogen": (0.25, 1.50),
+    "gpt-6.2-sol": (2.00, 8.00),
+    "claude-fable-5-1": (5.00, 25.00),
+}
+
 
 class InfraError(RuntimeError):
     """Transport, rate limit, authentication or provider failure; not a model failure."""
@@ -58,6 +67,8 @@ class Turn:
     cached_tokens: int | None = None
     cost_usd: float | None = None
     finish_reason: str | None = None
+    # Anthropic thinking blocks with their signatures, echoed verbatim on the next request.
+    thinking_blocks: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -105,6 +116,8 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
             ]
         else:
             content = [{"type": "text", "text": message["content"]}]
+        if role == "assistant":  # Signed thinking must lead the assistant turn, unchanged.
+            content = [dict(block) for block in message.get("thinking_blocks") or []] + content
         if converted and converted[-1]["role"] == role:
             converted[-1]["content"].extend(content)
         else:
@@ -131,7 +144,10 @@ class Provider:
             raise ValueError("base_url must be an HTTP(S) endpoint without credentials/query/fragment")
         self.enable_thinking, self.max_tokens = enable_thinking, max_tokens
         self.temperature, self.timeout, self.retries, self.backoff_s = temperature, timeout, retries, backoff_s
-        self.prices = input_usd_per_million, output_usd_per_million, cached_usd_per_million
+        listed_input, listed_output = MODEL_PRICES.get(model.rsplit("/", 1)[-1].lower(), (None, None))
+        self.prices = (listed_input if input_usd_per_million is None else input_usd_per_million,
+                       listed_output if output_usd_per_million is None else output_usd_per_million,
+                       cached_usd_per_million)
 
     def complete(self, messages: list[dict], tools: list[dict] | None = None) -> Turn:
         parsed = urlsplit(self.base_url)
@@ -190,7 +206,7 @@ class Provider:
         raise InfraError("provider exhausted retries")
 
     def _consume(self, response, start: float, anthropic: bool) -> Turn:
-        turn, text, reasoning, calls = Turn(), [], [], {}
+        turn, text, reasoning, calls, thinking = Turn(), [], [], {}, {}
         first, completed = None, False
         for frame in _events(response):
             if frame == "[DONE]":
@@ -221,12 +237,20 @@ class Provider:
                         value = block.get("text", block.get("thinking", ""))
                         (text if block["type"] == "text" else reasoning).append(value)
                         emitted = bool(value)
+                        if block["type"] == "thinking":
+                            thinking[index] = {"type": "thinking", "thinking": value,
+                                               "signature": block.get("signature", "")}
+                    elif block["type"] == "redacted_thinking":
+                        thinking[index] = dict(block)
                 elif kind == "content_block_delta":
                     delta = event["delta"]
                     if delta["type"] == "input_json_delta":
                         calls[event["index"]]["function"]["arguments"] += delta["partial_json"]
                     elif delta["type"] == "thinking_delta":
                         reasoning.append(delta["thinking"])
+                        thinking[event["index"]]["thinking"] += delta["thinking"]
+                    elif delta["type"] == "signature_delta":
+                        thinking[event["index"]]["signature"] += delta["signature"]
                     elif delta["type"] == "text_delta":
                         text.append(delta["text"])
                     emitted = True
@@ -252,10 +276,21 @@ class Provider:
                     if delta.get("reasoning_content") or delta.get("reasoning"):
                         reasoning.append(delta.get("reasoning_content") or delta["reasoning"])
                         emitted = True
-                    for call in delta.get("tool_calls") or []:
-                        target = calls.setdefault(call["index"], {"id": "", "type": "function",
-                                                                 "function": {"name": "", "arguments": ""}})
-                        target["id"] += call.get("id") or ""
+                    for pos, call in enumerate(delta.get("tool_calls") or []):
+                        call_idx = call.get("index")
+                        if call_idx is None:
+                            cid = call.get("id") or ""
+                            if cid:
+                                existing = next((k for k, v in calls.items() if v["id"] == cid), None)
+                                call_idx = existing if existing is not None else len(calls)
+                            else:
+                                call_idx = max(calls) if calls else pos
+                        target = calls.setdefault(call_idx, {"id": "", "type": "function",
+                                                             "function": {"name": "", "arguments": ""}})
+                        if call.get("id") and target["id"] != call.get("id"):
+                            target["id"] += call["id"]
+                        if call.get("extra_content"):
+                            target["extra_content"] = call["extra_content"]
                         for key in ("name", "arguments"):
                             target["function"][key] += (call.get("function") or {}).get(key) or ""
                         emitted = True
@@ -265,8 +300,11 @@ class Provider:
                     turn.completion_tokens = usage["completion_tokens"]
                 if "prompt_tokens_details" in usage:
                     turn.cached_tokens = (usage["prompt_tokens_details"] or {}).get("cached_tokens")
-                if "completion_tokens_details" in usage:
-                    turn.reasoning_tokens = (usage["completion_tokens_details"] or {}).get("reasoning_tokens")
+                # Gemini's OpenAI-compatible endpoint may report thoughts natively instead of OpenAI's details.
+                thoughts = (usage.get("completion_tokens_details") or {}).get(
+                    "reasoning_tokens", usage.get("thoughts_token_count"))
+                if thoughts is not None:
+                    turn.reasoning_tokens = thoughts
                 if "cost" in usage:
                     turn.cost_usd = usage["cost"]
             if emitted and first is None:
@@ -277,6 +315,7 @@ class Provider:
         turn.content, inline_reasoning = split_thinking("".join(text))
         turn.reasoning = "".join(reasoning) + inline_reasoning
         turn.tool_calls = [calls[index] for index in sorted(calls)]
+        turn.thinking_blocks = [thinking[index] for index in sorted(thinking)]
         turn.wall_s = end - start
         if first is not None:
             turn.ttft_ms = (first - start) * 1000

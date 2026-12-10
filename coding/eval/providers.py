@@ -18,6 +18,7 @@ BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "anthropic": "https://api.anthropic.com/v1",
 }
+DEFAULT_MAX_TOKENS = 32_768
 
 # List USD per million (input, output) tokens, used when neither the stream nor the caller states a price.
 # Keyed by the model name after any router prefix (`google/gemini-4-neon` -> `gemini-4-neon`).
@@ -31,6 +32,25 @@ MODEL_PRICES = {
 
 class InfraError(RuntimeError):
     """Transport, rate limit, authentication or provider failure; not a model failure."""
+
+
+class ModelLimitError(RuntimeError):
+    """A model trajectory reached a provider generation or context limit."""
+
+
+def _is_context_error(body) -> bool:
+    if isinstance(body, list) and body:
+        body = body[0]
+    error = body.get("error", body) if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return False
+    codes = ("context_length_exceeded", "context_window_exceeded", "prompt_too_long", "input_too_long",
+             "request_too_large")
+    return error.get("code") in codes or error.get("type") in codes or bool(re.search(
+        r"maximum context length|prompt is too long|input length and max_tokens exceed context limit"
+        r"|input token count .* exceeds the maximum number of tokens|longer than the maximum model length",
+        str(error.get("message", "")), re.I,
+    ))
 
 
 @dataclass
@@ -108,7 +128,7 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
 class Provider:
     def __init__(
         self, provider: str, model: str, *, base_url: str | None = None,
-        key_env: str | None = None, enable_thinking: bool = True, max_tokens: int = 4096,
+        key_env: str | None = None, enable_thinking: bool = True, max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = 0.0, timeout: float = 180, retries: int = 3,
         backoff_s: float = 1, input_usd_per_million: float | None = None,
         output_usd_per_million: float | None = None, cached_usd_per_million: float | None = None,
@@ -166,6 +186,13 @@ class Provider:
                         raise InfraError(f"HTTP {response.status}; retries exhausted")
                     time.sleep(self.backoff_s * 2 ** attempt)
                     continue
+                if response.status in (400, 413):
+                    try:
+                        body = json.load(response)
+                    except (UnicodeError, json.JSONDecodeError):
+                        body = None
+                    if _is_context_error(body):
+                        raise ModelLimitError("provider context limit reached")
                 if response.status != 200:
                     # Do not log arbitrary upstream bodies: they can echo credentials.
                     raise InfraError(f"provider HTTP {response.status}")
@@ -186,7 +213,10 @@ class Provider:
                 completed = True
                 break
             event = json.loads(frame)
-            if event.get("error") or event.get("type") == "error":
+            if (not isinstance(event, dict) or "error" in event
+                    or event.get("type") == "error" or event.get("object") == "error"):
+                if _is_context_error(event):
+                    raise ModelLimitError("provider context limit reached")
                 raise InfraError("provider SSE error")
             emitted = False
             usage = event.get("usage") or {}

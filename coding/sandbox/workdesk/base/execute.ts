@@ -11,6 +11,12 @@ export interface Ctx {
   readonly wake?: (due: Due) => void;
 }
 
+interface CommandKey {
+  readonly key: string;
+  readonly op: string;
+  readonly actor: string;
+}
+
 export async function execute<I, F, O extends Plan>(op: Op<I, F, O>, input: unknown, ctx: Ctx): Promise<Verdict<O>> {
   const who = inputOf(Who, ctx.who);
   if ("status" in who) return refuse("unauthenticated");
@@ -19,19 +25,24 @@ export async function execute<I, F, O extends Plan>(op: Op<I, F, O>, input: unkn
   if ("status" in parsed) return parsed;
   const now = ctx.clock.now();
   try {
-    const verdict = await ctx.sql.transaction(async (transaction) => {
+    const verdict = await ctx.sql.transaction<Verdict<O>>(async (transaction) => {
       const tx: Tx = async <Row>(strings: TemplateStringsArray, ...values: readonly unknown[]) =>
         (await transaction.sql<Row>(strings, ...values)).rows;
       const db = await enter(tx, who.data, op.capability, now);
       if ("status" in db) throw unwind(db);
-      const seen = ctx.receipt ? await replayed<O>(db, ctx.receipt.key) : null;
+      const key = ctx.receipt && { key: ctx.receipt.key, op: op.name, actor: db.accountId ?? "system" };
+      const seen = key && (await replayed<O>(db, key));
       if (seen) return seen;
       const written = await invoke(op, db, parsed.data);
       if (!planned(written)) throw unwind(written);
-      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);
+      if (key && !(await recordReceipt(db, key, written))) {
+        const winner = await replayed<O>(db, key);
+        await transaction.rollback();
+        return winner ?? refuse("conflict");
+      }
       return written;
     });
-    if (verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);
+    if (planned(verdict) && verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);
     return verdict;
   } catch (error) {
     const unwound = unwoundOf(error);
@@ -56,15 +67,19 @@ async function enter(tx: Tx, who: Who, capability: Capability, now: Date): Promi
   return { tx, workspaceId: who.workspaceId, accountId: account.id, principal: "user", now };
 }
 
-async function replayed<O extends Plan>(db: Db, key: string): Promise<O | null> {
-  const [row] = await db.tx<{ data: O }>`
-    select data from receipt
+async function replayed<O extends Plan>(db: Db, { key, op, actor }: CommandKey): Promise<O | Refusal | null> {
+  const [row] = await db.tx<{ plan: O | null }>`
+    select case when data->'op' = to_jsonb(${op}::text) and data->'actor' = to_jsonb(${actor}::text)
+      then data->'plan' end as plan from receipt
     where workspace_id = ${db.workspaceId}::uuid and kind = 'command' and request_key = ${key}::text`;
-  return row ? { ...row.data, replay: true } : null;
+  if (!row) return null;
+  return row.plan ? { ...row.plan, replay: true } : refuse("conflict");
 }
 
-async function receipt(db: Db, key: string, plan: Plan): Promise<void> {
-  await db.tx`
+async function recordReceipt(db: Db, { key, op, actor }: CommandKey, plan: Plan): Promise<boolean> {
+  const [inserted] = await db.tx`
     insert into receipt (id, workspace_id, kind, request_key, data, updated_at)
-    values (uuidv7(), ${db.workspaceId}::uuid, 'command', ${key}::text, ${JSON.stringify(plan)}::jsonb, ${db.now}::timestamptz)`;
+    values (uuidv7(), ${db.workspaceId}::uuid, 'command', ${key}::text, ${JSON.stringify({ op, actor, plan })}::jsonb, ${db.now}::timestamptz)
+    on conflict (workspace_id, kind, request_key) do nothing returning id`;
+  return Boolean(inserted);
 }

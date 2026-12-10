@@ -7,7 +7,7 @@ import datetime as dt
 import json
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import quote
 
@@ -15,7 +15,7 @@ from store import Store, Writer
 
 from .agent import run_task as _run_classic_task
 from .freehand import run_task as _run_freehand_task
-from .providers import BASE_URLS, InfraError, Provider
+from .providers import BASE_URLS, DEFAULT_MAX_TOKENS, InfraError, Provider
 from .report import render_report
 
 HARNESSES = ("freehand", "classic", "freehand-cli")
@@ -32,10 +32,7 @@ def run_task(
     if harness not in HARNESSES:
         raise ValueError(f"unknown harness: {harness}")
     if harness == "classic":
-        return _run_classic_task(
-            task, provider, max_turns=max_turns,
-            allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
-        )
+        return _run_classic_task(task, provider, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke)
     return _run_freehand_task(
         task, provider, max_turns=max_turns,
         allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
@@ -47,9 +44,12 @@ class LimitedProvider:
     def __init__(self, provider: Provider, concurrency: int):
         self.provider = provider
         self.semaphore = threading.BoundedSemaphore(concurrency)
+        self.cancelled = threading.Event()
 
     def complete(self, *args, **kwargs):
         with self.semaphore:
+            if self.cancelled.is_set():
+                raise CancelledError()
             return self.provider.complete(*args, **kwargs)
 
 
@@ -86,9 +86,11 @@ def run_benchmark(
     config = {
         "provider": provider.provider, "model": provider.model, "base_url": provider.base_url,
         "enable_thinking": provider.enable_thinking, "max_tokens": provider.max_tokens,
-        "temperature": provider.temperature, "k": k, "split": split, "max_turns": max_turns,
+        "temperature": provider.temperature, "k": k, "split": split,
         "harness": harness, "allow_unsandboxed_local_smoke": allow_unsandboxed_local_smoke,
     }
+    if harness != "classic":
+        config["max_turns"] = max_turns
     store.create_run(run_id, config, freeze_id)
     existing = {(row["task_id"], row["sample_idx"]) for row in store.results(run_id, split)
                 if row["status"] in ("pass", "fail")}
@@ -110,6 +112,8 @@ def run_benchmark(
             record.update(run_task(task, limited, max_turns=max_turns,
                                    allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke,
                                    harness=harness))
+        except CancelledError:
+            raise
         except InfraError as exc:
             record.update(status="infra_error", resolved=False, clean=False, error=str(exc),
                           turns=getattr(exc, "turns", []), diff=getattr(exc, "diff", ""))
@@ -119,17 +123,22 @@ def run_benchmark(
                           turns=getattr(exc, "turns", []), diff=getattr(exc, "diff", ""))
         return record
 
-    with Writer(store) as writer, ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = [executor.submit(sample, task, index) for task in tasks for index in range(k)
-                   if (task["task_id"], index) not in existing]
-        pending_writes = []
-        for future in as_completed(futures):
-            record = future.result()
-            pending_writes.append(writer.submit(record, split=split, decontam_freeze_hash=freeze_hash))
-            if markdown_traces:
-                (directory / f"{quote(record['task_id'], safe='')}_s{record['sample_idx']}.md").write_text(_trace_markdown(record))
-        for future in pending_writes:
-            future.result()
+    with Writer(store) as writer:
+        executor = ThreadPoolExecutor(max_workers=concurrency)
+        try:
+            futures = [executor.submit(sample, task, index) for task in tasks for index in range(k)
+                       if (task["task_id"], index) not in existing]
+            pending_writes = []
+            for future in as_completed(futures):
+                record = future.result()
+                pending_writes.append(writer.submit(record, split=split, decontam_freeze_hash=freeze_hash))
+                if markdown_traces:
+                    (directory / f"{quote(record['task_id'], safe='')}_s{record['sample_idx']}.md").write_text(_trace_markdown(record))
+            for future in pending_writes:
+                future.result()
+        finally:
+            limited.cancelled.set()
+            executor.shutdown(cancel_futures=True)
     return render_report(store, run_id, k=k, output_dir=output_dir, split=split)
 
 
@@ -146,8 +155,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("-C", "--concurrency", type=int, default=32)
     parser.add_argument("--provider-concurrency", type=int)
     parser.add_argument("--k", type=int, default=1)
-    parser.add_argument("--max-turns", type=int, default=20)
-    parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--max-turns", type=int, default=20, help="Turn budget for FreeHand, not classic")
+    parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS,
+                        help="Per-request output allowance; set to the provider's lower limit when needed")
     parser.add_argument("--temperature", type=float, default=0)
     parser.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--harness", choices=HARNESSES, default="freehand",

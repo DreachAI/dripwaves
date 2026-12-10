@@ -38,19 +38,19 @@ def _pnpm() -> Path | None:
 
 @functools.lru_cache(maxsize=1)
 def _corepack_home() -> Path | None:
-    """Corepack's download cache: pnpm runs offline from it, so HOME=repo never gains a `.cache` download."""
+    """Corepack's download cache, mounted read-only for offline pnpm."""
     cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     home = Path(os.environ.get("COREPACK_HOME") or Path(cache) / "node" / "corepack")
     return home if home.is_dir() else None
 
 
-def process_env(repo: Path) -> dict[str, str]:
+def process_env(home: Path) -> dict[str, str]:
     """Allowlist, not a secret-name denylist; provider credentials stay in Python."""
     path = os.environ.get("PATH", os.defpath)
     # The sandbox mounts only these toolchains, so name them before host-only PATH entries.
     for tool_bin in ([_pnpm().parent] if _pnpm() else []) + ([_node_prefix() / "bin"] if _node_prefix() else []):
         path = f"{tool_bin}:{path}"
-    env = {"PATH": path, "HOME": str(repo), "TMPDIR": str(repo),
+    env = {"PATH": path, "HOME": str(home), "TMPDIR": str(home),
            "LANG": "C.UTF-8", "NODE_ENV": "test",
            "NODE_DISABLE_COMPILE_CACHE": "1"}  # tsc must not write binary caches into the submitted diff.
     if _corepack_home():
@@ -58,9 +58,10 @@ def process_env(repo: Path) -> dict[str, str]:
     return env
 
 
-def _run(repo: Path, args: list[str] | str, timeout: float = 120, input: str | None = None) -> dict:
+def _run(repo: Path, args: list[str] | str, timeout: float = 120, *,
+         input: str | None = None, home: Path | None = None) -> dict:
     process = subprocess.Popen(
-        args, cwd=repo, shell=isinstance(args, str), text=True, errors="replace", env=process_env(repo),
+        args, cwd=repo, shell=isinstance(args, str), text=True, errors="replace", env=process_env(home or repo),
         stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
     )
@@ -109,17 +110,19 @@ def command(repo: Path, args: list[str] | str, timeout: float = 120, *,
     """
     repo = repo.resolve()
     executable = _bubblewrap()
-    if executable:
-        argv = ["/bin/sh", "-c", args] if isinstance(args, str) else list(args)
-        extra = [arg for path in map(str, ro_binds) for arg in ("--ro-bind", path, path)]
-        extra += [arg for host, target in binds for arg in ("--bind", str(host), target)]
-        args = _sandbox_args(executable) + extra + [
-            "--dir", str(repo.parent), "--bind", str(repo), str(repo), "--chdir", str(repo), "--", *argv,
-        ]
-    elif not allow_unsandboxed_local_smoke:
+    if not executable and not allow_unsandboxed_local_smoke:
         raise RuntimeError("bubblewrap unavailable/unusable; explicit --allow-unsandboxed-local-smoke required")
     try:
-        return _run(repo, args, timeout) if input is None else _run(repo, args, timeout, input)
+        # Keep tool state and scratch files out of the source tree being audited.
+        if executable:
+            argv = ["/bin/sh", "-c", args] if isinstance(args, str) else list(args)
+            extra = [arg for path in map(str, ro_binds) for arg in ("--ro-bind", path, path)]
+            extra += [arg for host, target in binds for arg in ("--bind", str(host), target)]
+            return _run(repo, _sandbox_args(executable) + extra + [
+                "--dir", str(repo.parent), "--bind", str(repo), str(repo), "--chdir", str(repo), "--", *argv,
+            ], timeout, input=input, home=Path("/tmp"))
+        with tempfile.TemporaryDirectory(prefix="squirtle-home-") as scratch:
+            return _run(repo, args, timeout, input=input, home=Path(scratch))
     except OSError as exc:
         return {"returncode": 127, "output": f"{type(exc).__name__}: {exc}", "timeout": False}
 
@@ -264,15 +267,18 @@ def git(repo: Path, *args: str) -> str:
 def _paths(root: Path) -> set[str]:
     paths = set()
     for directory, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = [name for name in dirs if name != ".git"]
+        dirs[:] = [name for name in dirs if name not in (".git", "node_modules")]
         for name in files + [name for name in dirs if (Path(directory) / name).is_symlink()]:
-            paths.add(str((Path(directory) / name).relative_to(root)))
+            if name not in (".git", "node_modules"):
+                paths.add(str((Path(directory) / name).relative_to(root)))
     return paths
 
 
 def _state(path: Path, root: Path | None = None):
-    if root is not None and not path.parent.resolve().is_relative_to(root.resolve()):
-        return ("escaped",)
+    if root is not None:
+        for parent in reversed(path.relative_to(root).parents):
+            if (root / parent).is_symlink():
+                return ("linked_parent",)
     if path.is_symlink():
         return ("link", os.readlink(path))
     if path.is_file():
@@ -287,7 +293,9 @@ def _remove(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _copy(source: Path, target: Path, root: Path) -> None:
+def _copy(source: Path, target: Path, root: Path, *, tree: bool = False) -> None:
+    if not source.is_symlink() and not (source.is_dir() if tree else source.is_file()):
+        return
     # Never traverse a model-created symlink while restoring trusted fixtures.
     for parent in reversed(target.relative_to(root).parents):
         folder = root / parent
@@ -297,7 +305,9 @@ def _copy(source: Path, target: Path, root: Path) -> None:
     _remove(target)
     if source.is_symlink():
         target.symlink_to(os.readlink(source))
-    elif source.is_file():
+    elif tree:
+        shutil.copytree(source, target, symlinks=True)
+    else:
         shutil.copy2(source, target)
 
 
@@ -312,6 +322,26 @@ class Snapshot:
         for name in self.metadata:
             _copy(repo / name, pristine / name, pristine)
 
+    def prepare_dependencies(self, repo: Path, timeout: float) -> None:
+        if not (self.root / "pnpm-lock.yaml").is_file():
+            return
+        # Only the archived manifest, lockfile and workspace are inputs to this online step.
+        result = _run(self.root, ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
+                                  "--config.extend-node-path=false", "--store-dir",
+                                  str(self.root.parent / "pnpm-store")], timeout, home=self.root.parent)
+        if result["timeout"] or result["returncode"]:
+            raise RuntimeError("frozen pnpm install timed out" if result["timeout"] else
+                               f"frozen pnpm install exited {result['returncode']}")
+        self.copy_dependencies(repo)
+
+    def copy_dependencies(self, repo: Path) -> None:
+        for manifest in self.paths:
+            if Path(manifest).name == "package.json":
+                modules = Path(manifest).with_name("node_modules")
+                source = self.root / modules
+                if source.is_dir():
+                    _copy(source, repo / modules, repo, tree=True)
+
     def current_paths(self, repo: Path) -> set[str]:
         paths = _paths(repo)
         if not paths:
@@ -323,7 +353,13 @@ class Snapshot:
         )
         if ignored.returncode not in (0, 1):
             raise RuntimeError("pristine ignore evaluation failed")
-        return paths - (set(ignored.stdout.split("\0")) - self.paths)
+        return paths - {name for name in ignored.stdout.split("\0")
+                        if name not in self.paths and not is_protected(name)}
+
+    def submission_paths(self, repo: Path, paths: set[str]) -> set[str]:
+        # Only symlinks from the trusted archive may enter the diff or grading tree.
+        return {name for name in paths if not (repo / name).is_symlink()
+                or (name in self.paths and _state(repo / name) == _state(self.root / name))}
 
     def changes(self, repo: Path) -> set[str]:
         return {name for name in self.paths | self.current_paths(repo)
@@ -333,7 +369,8 @@ class Snapshot:
         # Neither the worktree's Git config nor ignore/attributes files enter this Git invocation.
         with tempfile.TemporaryDirectory(prefix="squirtle-diff-") as name:
             root = Path(name)
-            for label, source, paths in (("a", self.root, self.paths), ("b", repo, self.current_paths(repo))):
+            submitted = self.submission_paths(repo, self.current_paths(repo))
+            for label, source, paths in (("a", self.root, self.paths), ("b", repo, submitted)):
                 (root / label).mkdir()
                 for path in sorted(paths):
                     _copy(source / path, root / label / path, root / label)
@@ -351,15 +388,19 @@ def working_diff(repo: Path, pristine: Snapshot) -> str:
 
 
 def is_test(path: str) -> bool:
-    return bool(re.search(r"(^|/)(__tests__|tests?|specs?)/|(?:^|[./_-])(test|spec)\.[^/]+$", path, re.I))
+    return bool(re.search(r"(^|/)(__tests__|tests?|testkit|specs?)/|(?:^|[./_-])(test|spec)\.[^/]+$", path, re.I))
 
 
 def is_protected(path: str) -> bool:
     name = Path(path).name
-    return is_test(path) or any(fnmatch.fnmatch(name, pattern) for pattern in (
-        "tsconfig*.json", "package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
-        "*.config.*", ".gitignore", ".gitattributes", ".oxlintrc*",
-    )) or path.startswith("style/audit") or bool(re.search(r"(?i)(?:setup[._-]?tests?|(?:tests?|jest|vitest)[._-]?setup)", name))
+    return (is_test(path) or path.startswith("style/")
+            or name in {"package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
+                        "pnpm-workspace.yaml", "pnpm-workspace.yml", ".npmrc", ".gitignore", ".gitattributes",
+                        ".oxlintignore", ".oxfmtignore", ".prettierignore", ".eslintignore"}
+            or any(fnmatch.fnmatchcase(name, pattern) for pattern in (
+                "tsconfig*.json", "jsconfig*.json", "*.config.*", "vitest.workspace.*", ".pnpmfile.*",
+                "knip.*", ".knip.*", ".oxfmtrc*", ".oxlintrc*", ".eslintrc*", ".prettierrc*", "biome.json*",
+            )) or bool(re.search(r"(?i)(?:setup[._-]?tests?|(?:tests?|jest|vitest)[._-]?setup)", name)))
 
 
 def _changed_lines(diff: str) -> tuple[str, str, list[str], int]:
@@ -529,10 +570,14 @@ def grade(
     # Materialize only audited paths. Ignored artifacts and agent Git metadata never reach the verifier.
     with tempfile.TemporaryDirectory(prefix="squirtle-grade-") as directory:
         clean = Path(directory)
-        for name in sorted(pristine.paths | pristine.current_paths(repo)):
-            source = pristine.root if name in protected else repo
-            if (source / name).parent.resolve().is_relative_to(source.resolve()):
-                _copy(source / name, clean / name, clean)
+        restored = protected & pristine.paths
+        submitted = pristine.submission_paths(repo, pristine.current_paths(repo) - protected)
+        for name in sorted(submitted):
+            if not any(str(parent) in restored for parent in Path(name).parents):
+                _copy(repo / name, clean / name, clean)
+        for name in sorted(restored):
+            _copy(pristine.root / name, clean / name, clean)
+        pristine.copy_dependencies(clean)
         tsc = command(clean, tsc_command, timeout, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke)
         tests = command(clean, test_command, timeout, allow_unsandboxed_local_smoke=allow_unsandboxed_local_smoke)
     new_errors = sum((diagnostics(tsc) - diagnostics(baseline_tsc)).values())

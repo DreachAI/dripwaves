@@ -1006,8 +1006,8 @@
         {
           "path": "base/execute.ts",
           "action": "replace",
-          "old": "      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      return written;\n    });\n    if (verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);\n    return verdict;",
-          "new": "      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      if (written.dispatch) ctx.wake?.(written.dispatch);\n      return written;\n    });\n    if (verdict.dispatch && verdict.replay) ctx.wake?.(verdict.dispatch);\n    return verdict;"
+          "old": "      return written;\n    });\n    if (planned(verdict) && verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);",
+          "new": "      if (written.dispatch) ctx.wake?.(written.dispatch);\n      return written;\n    });\n    if (planned(verdict) && verdict.dispatch && verdict.replay) ctx.wake?.(verdict.dispatch);"
         }
       ],
       "verify_tests": [
@@ -1020,8 +1020,8 @@
         {
           "path": "base/execute.ts",
           "action": "replace",
-          "old": "      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      if (written.dispatch) ctx.wake?.(written.dispatch);\n      return written;\n    });\n    if (verdict.dispatch && verdict.replay) ctx.wake?.(verdict.dispatch);\n    return verdict;",
-          "new": "      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      return written;\n    });\n    if (verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);\n    return verdict;"
+          "old": "      if (written.dispatch) ctx.wake?.(written.dispatch);\n      return written;\n    });\n    if (planned(verdict) && verdict.dispatch && verdict.replay) ctx.wake?.(verdict.dispatch);",
+          "new": "      return written;\n    });\n    if (planned(verdict) && verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);"
         }
       ]
     },
@@ -1588,14 +1588,8 @@
         {
           "path": "base/execute.ts",
           "action": "replace",
-          "old": "      const written = await invoke(op, db, parsed.data);\n      if (!planned(written)) throw unwind(written);\n      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      return written;",
-          "new": "      const written = await invoke(op, db, parsed.data);\n      if (planned(written) && ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      return written;"
-        },
-        {
-          "path": "base/execute.ts",
-          "action": "replace",
-          "old": "    if (verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);",
-          "new": "    if (planned(verdict) && verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);"
+          "old": "      if (!planned(written)) throw unwind(written);\n      if (key && !(await recordReceipt(db, key, written))) {",
+          "new": "      if (planned(written) && key && !(await recordReceipt(db, key, written))) {"
         },
         {
           "path": "base/execute.ts",
@@ -1614,14 +1608,8 @@
         {
           "path": "base/execute.ts",
           "action": "replace",
-          "old": "      const written = await invoke(op, db, parsed.data);\n      if (planned(written) && ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      return written;",
-          "new": "      const written = await invoke(op, db, parsed.data);\n      if (!planned(written)) throw unwind(written);\n      if (ctx.receipt) await receipt(db, ctx.receipt.key, written);\n      return written;"
-        },
-        {
-          "path": "base/execute.ts",
-          "action": "replace",
-          "old": "    if (planned(verdict) && verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);",
-          "new": "    if (verdict.dispatch && !verdict.replay) ctx.wake?.(verdict.dispatch);"
+          "old": "      if (planned(written) && key && !(await recordReceipt(db, key, written))) {",
+          "new": "      if (!planned(written)) throw unwind(written);\n      if (key && !(await recordReceipt(db, key, written))) {"
         },
         {
           "path": "base/execute.ts",

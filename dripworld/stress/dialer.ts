@@ -148,7 +148,7 @@ const SETTLED = ["done", "failed", "cancelled"];
  * `From=client:<account>` and follows its TwiML, and ends it on `POST Calls/<sid>.json Status=completed`, (b) uses
  * the same conference SID for the rep and the winner, (c) lists calls with `to`, `price` and `next_page_uri`.
  */
-export async function stress(config: RunConfig, options: StressOptions): Promise<StressReport> {
+export async function stress(config: RunConfig, options: StressOptions, cancel?: AbortSignal): Promise<StressReport> {
   const keys = JSON.parse(await readFile(`${config.runDir}/keys.json`, "utf8")) as SandboxKeys;
   const scenario = JSON.parse(await readFile(`${config.runDir}/scenario.json`, "utf8")) as Scenario;
   if (options.reps > 3) throw new Error("the stack has three teammate keys, so at most three reps");
@@ -163,6 +163,8 @@ export async function stress(config: RunConfig, options: StressOptions): Promise
   const hookMs: number[] = [];
   let web5xx = 0;
   const quit = new AbortController();
+  cancel?.addEventListener("abort", () => quit.abort(cancel.reason), { once: true });
+  cancel?.throwIfAborted();
   const within = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), quit.signal]);
   const idle = (ms: number) => sleep(ms, undefined, { signal: quit.signal });
 
@@ -314,6 +316,7 @@ export async function stress(config: RunConfig, options: StressOptions): Promise
       elapsedMin = (performance.now() - started) / 60_000;
     });
     await together(quit, [driven, stopper, prober]);
+    quit.signal.throwIfAborted();
 
     // A create with no answer is recovered or closed only after OVERDUE (90 s of world time), so wait that out.
     await until("every leg to end and every hold to settle", 300_000, async () => {

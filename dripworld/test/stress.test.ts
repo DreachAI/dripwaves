@@ -170,7 +170,7 @@ test("dialer stress: 2,000 distinct contacts on the real Twilio lane", { skip: !
   world.attachGateway(gateway);
   try {
     await seed(config, scenario, keys);
-    const report = await stressWorld(world, () => stress(config, options));
+    const report = await stressWorld(world, (quit) => stress(config, options, quit));
     await writeFile(`${runDir}/stress.json`, JSON.stringify(report, null, 2) + "\n");
     assert.deepEqual(Object.entries(report.checks).filter(([, ok]) => !ok).map(([name]) => name), [], "see stress-evidence.json");
     assert.ok(report.callsPerMinute > 0 && report.hookP95Ms > 0);

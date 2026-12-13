@@ -172,7 +172,7 @@ async function stack(people: Person[], chaos: Partial<Chaos> = {}, override: (ve
     await gateway.close();
     await new Promise((done) => (web.close(done), web.closeAllConnections()));
   };
-  return { world, gateway, api, ring, ops, hooks, seen, round, drain, runFor, settled, finishRounds, stimuli, close, ledger, config, webOrigin, errors: () => serverErrors, now: () => clock };
+  return { world, gateway, api, ring, ops, hooks, seen, round, drain, runFor, settled, finishRounds, stimuli, hookUrl, close, ledger, config, webOrigin, errors: () => serverErrors, now: () => clock };
 }
 
 async function using<T>(people: Person[], chaos: Partial<Chaos>, run: (s: Awaited<ReturnType<typeof stack>>) => Promise<T>, override?: Parameters<typeof stack>[2]): Promise<T> {
@@ -258,6 +258,40 @@ describe("twilio stand-in call lifecycle over signed HTTP", () => {
       assert.equal(done.body.status, "completed");
       assert.equal((await s.api("GET", `/Calls/${sid}.json`)).body.status, "completed");
       assert.equal(s.ops("conf.end").length, 1);
+    });
+  });
+
+  it("hears an outbound human once when its call is forwarded to a cell, and never the forwarded child", async () => {
+    const forward = (verb: string, q: Record<string, string>) => verb === "answer" && q.call === "L1"
+      ? `<Response><Dial timeout="30" callerId="+14155550100"><Number>${phone(2)}</Number></Dial></Response>` : undefined;
+    await using([person(1, "human", 1), person(2, "human", 1)], {}, async (s) => {
+      const sid = (await s.ring(phone(1), "R", "L1")).body.sid as string;
+      await s.drain();
+      const [via] = s.ops("bridge");
+      assert.equal(via!.via, "number");
+      assert.equal(via!.sids[0], sid);
+      assert.deepEqual(s.stimuli.map((x) => [x.actorId, x.channel, x.kind, x.meta.to, x.meta.call]), [["p1", "call", "call_connected", "+14155550100", sid]]);
+      assert.equal(s.ops("call.end").filter((d) => d.status === "completed").length, 2);
+    }, forward);
+  });
+
+  it("keeps URLs, queries, tokens and raw error text out of every provider ledger line", async () => {
+    await using([person(1, "human", 2)], {}, async (s) => {
+      await repJoin(s.world, { workspace: "ws", round: "R1", rep: "rep-1" });
+      const sid = (await s.api("POST", "/Calls.json", { To: phone(1), From: "+14155550100", Timeout: "30",
+        Url: `${s.hookUrl("answer", "R1", "L1")}&token=SECRETTOKEN`, StatusCallback: `${s.hookUrl("end", "R1", "L1")}&mac=SECRETCB` })).body.sid as string;
+      await s.drain(s.now() + 10_000);
+      const conference = s.ops("conf.join")[0]!.conference as string;
+      await s.api("POST", `/Conferences/${conference}/Participants/${sid}.json`, { AnnounceUrl: `${s.webOrigin}/x.wav?mac=SECRETANNOUNCE` });
+      // every hook now fails with an error whose text names the URL
+      s.world.hook = async ({ url }) => { throw new Error(`connect ECONNREFUSED ${url}`); };
+      await s.api("POST", `/Calls/${sid}.json`, { Url: `${s.webOrigin}/hooks/twilio/ws/next?mac=SECRETUPDATE` });
+      await s.drain();
+      for (const op of ["twiml.error", "hook.error", "call.update", "conf.announce"]) assert.ok(s.ops(op).length > 0, op);
+      assert.deepEqual(s.ops("conf.announce").map((d) => d.path), ["/x.wav"]);
+      assert.ok(s.ops("call.update").some((d) => d.path === "/hooks/twilio/ws/next"));
+      const mine = JSON.stringify(s.ledger.flatMap((e) => (e.kind === "provider" && e.data.op ? [e.data] : [])));
+      for (const leak of ["SECRET", "mac=", "token=", "127.0.0.1", "ECONNREFUSED", "?"]) assert.ok(!mine.includes(leak), `ledger leaks ${leak}`);
     });
   });
 
@@ -562,6 +596,7 @@ describe("twilio stand-in recordings, numbers and texts", () => {
       assert.deepEqual([child.valid, child.form.CallStatus, child.form.To], [true, "completed", phone(2)]);
       assert.equal(s.hooks("after")[0]!.form.DialCallStatus, "completed");
       assert.equal(s.ops("call.end").filter((d) => d.status === "completed").length, 2);
+      assert.deepEqual(s.stimuli, [], "an inbound parent and its forwarded child are never heard by the world");
     }, (verb) => verb === "voice" || verb === "screen" ? screen(verb) : undefined);
   });
 });

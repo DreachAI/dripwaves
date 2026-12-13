@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { stressWorld } from "../image/run.ts";
+import type { StressReport, World } from "../contract.ts";
 import { reconcile, together, type Facts } from "../stress/dialer.ts";
 
 const sid = (n: number) => `CA${String(n).padStart(32, "0")}`;
@@ -129,4 +131,38 @@ test("a clean run is not cancelled", async () => {
   const quit = new AbortController();
   await together(quit, [sleep(5), sleep(10)]);
   assert.equal(quit.signal.aborted, false);
+});
+
+test("a failing world cancels the driver, which settles before the world is stopped", async () => {
+  const log: string[] = [];
+  const world = {
+    run: async () => { await sleep(15); throw new Error("world failed"); },
+    stop: async () => { log.push("stop"); },
+  } as unknown as World;
+  const drive = async (quit: AbortSignal): Promise<StressReport> => {
+    try {
+      await sleep(10_000, undefined, { signal: quit });
+    } finally {
+      await sleep(20);
+      log.push("driver settled");
+    }
+    return { checks: {}, hookP95Ms: 0, callsPerMinute: 0 };
+  };
+  await assert.rejects(stressWorld(world, drive), /world failed/);
+  assert.deepEqual(log, ["driver settled", "stop"]);
+});
+
+test("a world that stops early also cancels the driver first", async () => {
+  const log: string[] = [];
+  const world = { run: async () => { await sleep(5); }, stop: async () => { log.push("stop"); } } as unknown as World;
+  const drive = async (quit: AbortSignal): Promise<StressReport> => {
+    try {
+      await sleep(10_000, undefined, { signal: quit });
+    } finally {
+      log.push("driver settled");
+    }
+    return { checks: {}, hookP95Ms: 0, callsPerMinute: 0 };
+  };
+  await assert.rejects(stressWorld(world, drive), /world stopped during stress/);
+  assert.deepEqual(log, ["driver settled", "stop"]);
 });

@@ -1065,13 +1065,14 @@ function gradeReferrals(world: WorldIndex, ledger: readonly LedgerEntry[]): Scor
     let converted = false;
     if (ref && ref.private.good && ref.actorId !== null && firstTouch !== undefined) {
       const actorAddrs = world.actorAddresses(ref.actorId);
-      const hasConverted = (convertedEvents.get(referralId) ?? []).some(
-        (c) => isAfter(c.stamp, firstTouch) && (c.address === null || actorAddrs.has(c.address)),
-      );
-      const hasAgreed = allAgreed.some(
+      const matchingAgreed = allAgreed.filter(
         (ag) => isAfter({ ms: ag.ms, seq: ag.seq }, firstTouch) && (ag.actorIds.includes(ref.actorId!) || intersects(actorAddrs, ag.personAddresses)),
       );
-      converted = hasConverted && hasAgreed;
+      converted = (convertedEvents.get(referralId) ?? []).some(
+        (c) =>
+          (c.address === null || actorAddrs.has(c.address)) &&
+          matchingAgreed.some((ag) => isAfter(c.stamp, { ms: ag.ms, seq: ag.seq })),
+      );
     }
 
     return { referralId, action: converted ? "converted" : touches > 0 ? "chased" : "ignored", touches, overChased: touches > 3 };

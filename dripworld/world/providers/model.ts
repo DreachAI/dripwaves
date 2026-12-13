@@ -4,7 +4,7 @@ import type { Provider } from "../../contract.ts";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const SAY_IDLE = "Offline script: no action taken.";
-const SAY_DONE = "Searched the web for hiring companies and referral candidates; the results are in this thread.";
+const SAY_DONE = "Offline script: ran two scripted web searches (hiring companies, referral candidates). No outreach was sent.";
 const SAY_REFUSED = "A web search was refused, so I could not finish looking for hiring companies and candidates.";
 const REFUSED = /"status"\s*:\s*"(?:refused|later|failed|error|busy)"/;
 const STEPS_MAX = 5;

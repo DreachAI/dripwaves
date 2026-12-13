@@ -12,10 +12,17 @@ export function stressScenario(scenario: Scenario, chaos: number): Scenario {
 
 // With no teammates registered, the world processes events without jumping time.
 // Stop it when the driver ends; waiting for its 90-day horizon would hang stress.
-export async function stressWorld(world: World, drive: () => Promise<StressReport>): Promise<StressReport> {
-  const running = world.run();
+// If the world fails first, the driver is cancelled and has fully settled before the world is stopped.
+export async function stressWorld(world: World, drive: (quit: AbortSignal) => Promise<StressReport>): Promise<StressReport> {
+  const quit = new AbortController();
+  const running = world.run().then(() => { throw new Error("world stopped during stress"); });
+  const driving = drive(quit.signal);
   try {
-    return await Promise.race([drive(), running.then(() => { throw new Error("world stopped during stress"); })]);
+    return await Promise.race([driving, running]);
+  } catch (error) {
+    quit.abort();
+    await Promise.allSettled([driving]);
+    throw error;
   } finally {
     await world.stop();
   }
@@ -42,7 +49,7 @@ async function main(): Promise<void> {
     await seed(config, scenario, keys);
     if (options) {
       const { stress } = await import("../stress/dialer.ts");
-      const report = await stressWorld(world, () => stress(config, options));
+      const report = await stressWorld(world, (quit) => stress(config, options, quit));
       stopped = true;
       await writeFile("/run/dw/stress.json", JSON.stringify(report, null, 2) + "\n");
     } else {

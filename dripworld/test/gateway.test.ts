@@ -367,7 +367,9 @@ describe("model replies follow the Worker protocol", () => {
     assert.match(JSON.stringify(calls[0]?.input), /hiring/);
     assert.match(JSON.stringify(calls[1]?.input), /referral candidates/);
     const last = replies[2];
-    assert.ok(last && "say" in last && /^Searched the web/.test(last.say));
+    assert.ok(last && "say" in last && /^Offline script: ran two scripted web searches/.test(last.say));
+    assert.match(last.say, /No outreach was sent\./);
+    assert.doesNotMatch(last.say, /results|found|in this thread/i);
   });
 
   it("stops on a refusal and says so instead of claiming success", async () => {
@@ -377,7 +379,7 @@ describe("model replies follow the Worker protocol", () => {
     const last = replies[1];
     assert.ok(last && "say" in last);
     assert.match(last.say, /refused/);
-    assert.doesNotMatch(last.say, /Searched|found|results are in/);
+    assert.doesNotMatch(last.say, /ran two|results|found/);
   });
 
   it("reports a refusal on the second search too", async () => {

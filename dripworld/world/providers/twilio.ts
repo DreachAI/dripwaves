@@ -68,6 +68,9 @@ const fail = (status: number, code: number, message: string): Response =>
   json(status, { code, message, more_info: `https://www.twilio.com/docs/errors/${code}`, status });
 const notFound = (): Response => fail(404, 20404, "The requested resource was not found");
 const notLive = (): Response => fail(400, 21220, "Call is not in-progress");
+// The ledger never holds a URL's host, query or credentials (callback queries carry signed tokens) nor raw error text.
+const where = (url: string): string => (URL.canParse(url) ? new URL(url).pathname : "invalid");
+const why = (error: unknown): string => (error instanceof Error ? error.name : "error");
 const led = (w: WorldPorts, data: Meta): void => w.ledger({ kind: "provider", data: { host: "api.twilio.com", ...data } });
 const at = (w: WorldPorts, seconds: number, fn: () => Promise<void> | void): void =>
   w.schedule(iso(new Date(w.now().getTime() + seconds * 1000)), fn);
@@ -119,7 +122,7 @@ async function post(w: WorldPorts, url: string, form: Record<string, string>): P
   const [reorder, delay, duplicate] = [r(), r(), r()];
   const wait = reorder < chaos.reorder ? delay * chaos.delayMaxS : 0;
   const send = async (): Promise<void> => {
-    try { await w.hook({ url, form, signer: "twilio" }); } catch (error) { led(w, { op: "hook.error", url, error: String(error) }); }
+    try { await w.hook({ url, form, signer: "twilio" }); } catch (error) { led(w, { op: "hook.error", path: where(url), error: why(error) }); }
   };
   if (wait > 0) at(w, wait, send); else await send();
   if (duplicate < chaos.duplicate) at(w, wait + 1, send);
@@ -198,11 +201,11 @@ async function fetchTwiml(w: WorldPorts, c: Call, url: string, extra: Record<str
   try {
     response = await w.hook({ url, form: { ...callForm(w, c), ...extra }, signer: "twilio" });
   } catch (error) {
-    led(w, { op: "twiml.error", sid: c.sid, url, error: String(error) });
+    led(w, { op: "twiml.error", sid: c.sid, path: where(url), error: why(error) });
     return null;
   }
   const nodes = response.ok ? parse(await response.text()) : null;
-  if (nodes === null) led(w, { op: "twiml.error", sid: c.sid, url, status: response.status });
+  if (nodes === null) led(w, { op: "twiml.error", sid: c.sid, path: where(url), status: response.status });
   else if (keep) c.base = url;
   return nodes;
 }
@@ -304,9 +307,10 @@ async function bridge(w: WorldPorts, child: Call): Promise<void> {
   parent.bridged = child.bridged = true;
   led(w, { op: "bridge", via: "number", sids: [parent.sid, child.sid], round: child.round });
   hangupLater(w, child);
+  heard(w, parent);
 }
 
-// A human the world's actor now talks to: one stimulus per outbound call, never for rep, machine or inbound legs.
+// A human the world's actor now talks to: one stimulus per outbound call, never for rep, machine, inbound or forwarded-child legs.
 function heard(w: WorldPorts, c: Call): void {
   if (c.heard || !c.actor || c.rep || c.dir !== "outbound-api" || c.answers !== "human") return;
   c.heard = true;
@@ -544,7 +548,7 @@ async function updateCall(x: Ctx, m: string[]): Promise<Response> {
   const wanted = f.get("Status");
   const twiml = f.get("Twiml");
   const url = f.get("Url");
-  led(w, { op: "call.update", sid: c.sid, status: wanted, twiml: twiml !== null, url, was: c.status });
+  led(w, { op: "call.update", sid: c.sid, status: wanted, twiml: twiml !== null, path: url === null ? null : where(url), was: c.status });
   if (wanted) {
     if (wanted !== "completed" && wanted !== "canceled") return fail(400, 21201, "Invalid Status value");
     if (c.ended) return wanted === "completed" ? json(200, callJson(x, c)) : notLive();
@@ -576,7 +580,7 @@ function participant(x: Ctx, m: string[]): Response {
     if (f.has("Hold")) p.hold = f.get("Hold") === "true";
     if (f.has("Coaching")) p.coach = f.get("Coaching") === "true" ? (f.get("CallSidToCoach") ?? p.coach) : null;
     const announce = f.get("AnnounceUrl");
-    if (announce) led(w, { op: "conf.announce", conference: conf.sid, sid: p.call.sid, url: announce });
+    if (announce) led(w, { op: "conf.announce", conference: conf.sid, sid: p.call.sid, path: where(announce) });
   }
   return json(200, partJson(x.s, p));
 }

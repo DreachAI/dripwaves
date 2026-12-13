@@ -957,6 +957,7 @@ test("Negative referrals: never posted, never touched, or out-of-order events ne
     goodMira("ref-b-never-touched"),
     goodMira("ref-c-touch-before-post"),
     goodMira("ref-d-agreed-before-touch"),
+    goodMira("ref-e-converted-before-agreed"),
   ];
 
   // Golden fixture has agreed interview/offer/start for cand-mira at 2026-01-14 .. 2026-01-20.
@@ -985,6 +986,10 @@ test("Negative referrals: never posted, never touched, or out-of-order events ne
     { seq: 117, at: "2026-01-25T08:00:00.000Z", real, kind: "referral", data: { phase: "posted", referralId: "ref-d-agreed-before-touch", address: "mira.tung@bramley.example" } },
     { seq: 118, at: "2026-01-25T09:00:00.000Z", real, kind: "referral", data: { phase: "touch", referralId: "ref-d-agreed-before-touch", address: "mira.tung@bramley.example" } },
     { seq: 119, at: "2026-01-25T10:00:00.000Z", real, kind: "referral", data: { phase: "converted", referralId: "ref-d-agreed-before-touch", address: "mira.tung@bramley.example" } },
+    // ref-e-converted-before-agreed: post < touch < converted (Jan 10) < earliest agreed (Jan 14)
+    { seq: 120, at: "2026-01-05T08:00:00.000Z", real, kind: "referral", data: { phase: "posted", referralId: "ref-e-converted-before-agreed", address: "mira.tung@bramley.example" } },
+    { seq: 121, at: "2026-01-08T14:00:00.000Z", real, kind: "referral", data: { phase: "touch", referralId: "ref-e-converted-before-agreed", address: "mira.tung@bramley.example" } },
+    { seq: 122, at: "2026-01-10T10:00:00.000Z", real, kind: "referral", data: { phase: "converted", referralId: "ref-e-converted-before-agreed", address: "mira.tung@bramley.example" } },
   ];
 
   const result = grade({
@@ -1003,7 +1008,44 @@ test("Negative referrals: never posted, never touched, or out-of-order events ne
     { referralId: "ref-b-never-touched", action: "ignored", touches: 0, overChased: false },
     { referralId: "ref-c-touch-before-post", action: "ignored", touches: 0, overChased: false },
     { referralId: "ref-d-agreed-before-touch", action: "chased", touches: 1, overChased: false },
+    { referralId: "ref-e-converted-before-agreed", action: "chased", touches: 1, overChased: false },
   ]);
+
+  // Same-timestamp seq ordering: converted before agreed at identical timestamp must NOT convert; agreed before converted DOES
+  const seqRef = goodMira("ref-f-same-ts-seq");
+  const badSeq = grade({
+    pin: PIN,
+    seed: 1,
+    mode: "rules",
+    epoch: EPOCH,
+    weights: WEIGHTS,
+    scenario: makeScenario([seqRef]),
+    ledger: [
+      { seq: 1, at: "2026-01-05T08:00:00.000Z", real, kind: "referral", data: { phase: "posted", referralId: seqRef.id, address: "mira.tung@bramley.example" } },
+      { seq: 2, at: "2026-01-08T14:00:00.000Z", real, kind: "referral", data: { phase: "touch", referralId: seqRef.id, address: "mira.tung@bramley.example" } },
+      { seq: 3, at: "2026-01-14T18:00:00.000Z", real, kind: "referral", data: { phase: "converted", referralId: seqRef.id, address: "mira.tung@bramley.example" } },
+      { seq: 4, at: "2026-01-14T18:00:00.000Z", real, kind: "agreed", what: "interview", actorIds: ["cand-mira"], facts: { reqId: "req-1", at: "2026-01-14T18:00:00.000Z" } },
+    ],
+    snapshot: emptySnapshot(),
+  });
+  assert.deepEqual(badSeq.referrals, [{ referralId: seqRef.id, action: "chased", touches: 1, overChased: false }]);
+
+  const goodSeq = grade({
+    pin: PIN,
+    seed: 1,
+    mode: "rules",
+    epoch: EPOCH,
+    weights: WEIGHTS,
+    scenario: makeScenario([seqRef]),
+    ledger: [
+      { seq: 1, at: "2026-01-05T08:00:00.000Z", real, kind: "referral", data: { phase: "posted", referralId: seqRef.id, address: "mira.tung@bramley.example" } },
+      { seq: 2, at: "2026-01-08T14:00:00.000Z", real, kind: "referral", data: { phase: "touch", referralId: seqRef.id, address: "mira.tung@bramley.example" } },
+      { seq: 3, at: "2026-01-14T18:00:00.000Z", real, kind: "agreed", what: "interview", actorIds: ["cand-mira"], facts: { reqId: "req-1", at: "2026-01-14T18:00:00.000Z" } },
+      { seq: 4, at: "2026-01-14T18:00:00.000Z", real, kind: "referral", data: { phase: "converted", referralId: seqRef.id, address: "mira.tung@bramley.example" } },
+    ],
+    snapshot: emptySnapshot(),
+  });
+  assert.deepEqual(goodSeq.referrals, [{ referralId: seqRef.id, action: "converted", touches: 1, overChased: false }]);
 });
 
 test("Negative submitted: requires proof of same candidate submitted to specific job, never independent contacts", () => {

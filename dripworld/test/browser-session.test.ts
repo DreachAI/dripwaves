@@ -127,7 +127,7 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
   server.listen(3100, "127.0.0.1");
   await once(server, "listening");
   t.after(() => { server.close(); server.closeAllConnections(); });
-  const session = await open(config, world, [], () => {});
+  const session = await open(config, world, () => {});
   t.after(() => session.close());
   await finished.promise;
   const first = await session.capture();

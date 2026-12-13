@@ -21,7 +21,7 @@ async function interruptible<T>(work: Promise<T>, signal: AbortSignal): Promise<
   }
 }
 
-export async function drive(config: RunConfig, world: WorldPorts, lines: readonly string[], options: Browse,
+export async function drive(config: RunConfig, world: WorldPorts, options: Browse,
   stats: () => Stats, signal: AbortSignal, launch = open): Promise<Summary> {
   signal.throwIfAborted();
   const watch = join(config.runDir, "watch");
@@ -60,7 +60,7 @@ export async function drive(config: RunConfig, world: WorldPorts, lines: readonl
     return { ...options, ...view, run, frame, step: step + 1, width: WIDTH, height: HEIGHT, jpeg };
   }
 
-  const opening = launch(config, world, lines, input);
+  const opening = launch(config, world, input);
   try {
     session = await interruptible(opening, stop);
     for (;;) {

@@ -14,6 +14,11 @@ export function stressScenario(scenario: Scenario, chaos: number): Scenario {
     ambiguousCreate: chaos, hook503: chaos, rate429: chaos } };
 }
 
+export function coldStart(scenario: Scenario): void {
+  scenario.referrals = [];
+  for (const person of scenario.people) person.private.warm = false;
+}
+
 // Even if a human hires a Worker through the UI, it cannot take a model turn.
 export function humanRoutes(): Routes {
   const table = { ...routes };
@@ -68,9 +73,10 @@ async function main(): Promise<void> {
   if (desk && config.mode !== "rules") throw new Error("desk requires rules mode");
   const generated = generate(config.seed, config.epoch, config.days);
   const scenario = options ? stressScenario(generated, options.chaos) : generated;
+  if (browse) coldStart(scenario);
   await writeFile("/run/dw/scenario.json", JSON.stringify(scenario, null, 2) + "\n");
   await seedDripdata(config, scenario);
-  const world = await createWorld(config, scenario, keys);
+  const world = await createWorld(config, scenario, keys, !!browse);
   const gateway = await startGateway(config, keys, world.ports, desk || browse?.seat === "human" ? humanRoutes() : routes);
   world.attachGateway(gateway);
   let driverOwnsStop = false;
@@ -99,12 +105,12 @@ async function main(): Promise<void> {
       }, "desk");
       await writeFile("/run/dw/desk.json", JSON.stringify(report, null, 2) + "\n");
     } else if (browse) {
-      const { browserStaff } = await import("../world/teammates.ts");
+      const { connectBrowser } = await import("../world/teammates.ts");
       const { drive } = await import("../browser/loop.ts");
       const stats = liveStats(world.ports);
-      const lines = await browserStaff(config, scenario, keys, world.ports, browse.seat);
+      await connectBrowser(browse.seat, keys, world.ports);
       driverOwnsStop = true;
-      await stressWorld(world, (quit) => drive(config, world.ports, lines, browse, stats, quit), "browse");
+      await stressWorld(world, (quit) => drive(config, world.ports, browse, stats, quit), "browse");
     } else {
       const { startTeammates } = await import("../world/teammates.ts");
       await startTeammates(config, scenario, keys, world.ports);

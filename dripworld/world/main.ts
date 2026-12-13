@@ -16,6 +16,7 @@ import { contact, deliver, permitted } from "./actors.ts";
 // and a "start_date" stimulus when an offer is accepted (see actors.deliver).
 
 export interface Parts {
+  browse?: boolean;
   clock: CreateClock;
   decide: CreateDecide;
   email: Deliver;
@@ -179,7 +180,7 @@ export function assemble(config: RunConfig, given: Scenario, parts: Parts): Worl
 
   async function loop(): Promise<void> {
     const end = Date.parse(scenario.epoch) + scenario.days * 86_400_000;
-    startLeads();
+    if (!parts.browse) startLeads();
     while (!stopped && failure === undefined) {
       const now = clock.now().getTime();
       const head = queue[0];
@@ -238,12 +239,12 @@ export function assemble(config: RunConfig, given: Scenario, parts: Parts): Worl
   };
 }
 
-export async function createWorld(config: RunConfig, scenario: Scenario, _keys: SandboxKeys): Promise<World> {
+export async function createWorld(config: RunConfig, scenario: Scenario, _keys: SandboxKeys, browse = false): Promise<World> {
   const [{ createClock }, { createDecide }, { deliverMail }, { deliverTwilio }] = await Promise.all([
     import("./clock.ts"),
     import("./ai.ts"),
     import("./providers/mail.ts"),
     import("./providers/twilio.ts"),
   ]);
-  return assemble(config, scenario, { clock: createClock, decide: createDecide, email: deliverMail, phone: deliverTwilio });
+  return assemble(config, scenario, { browse, clock: createClock, decide: createDecide, email: deliverMail, phone: deliverTwilio });
 }

@@ -54,14 +54,11 @@ function assertNoRemoteAssets(html: string): void {
 }
 
 describe("publicWeb", () => {
-  test("renders an accessible, offline research home with search form, staff inbox link, and published highlights", async () => {
+  test("renders a blank offline search portal with no empty-query listings, staff inbox, or planted hints", async () => {
     const scenario = generateCompact(1, EPOCH, DAYS);
-    const epochMs = Date.parse(EPOCH);
     const world = stubWorld(scenario, EPOCH);
-    const futurePage = scenario.pages.find((p) => Date.parse(p.publishedAt) > epochMs);
-    assert.ok(futurePage, "expected at least one future page in scenario");
 
-    const res = publicWeb(new URL("https://search.test/"), world, []);
+    const res = publicWeb(new URL("https://search.test/"), world);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
     assert.equal(res.headers.get("cache-control"), "no-store");
@@ -76,11 +73,43 @@ describe("publicWeb", () => {
     assert.match(html, /<form class="hero-search" role="search" method="GET" action="https:\/\/search\.test\/">/);
     assert.match(html, /<label class="sr-only" for="q">/);
     assert.match(html, /<input id="q" name="q" type="search"/);
-    assert.match(html, /href="https:\/\/search\.test\/staff"/);
-    assert.ok(!html.includes(futurePage.url), "home page must not expose future unpublished URLs");
+
+    for (const forbidden of [
+      "/staff",
+      "Staff Inbox",
+      "Search Tips",
+      "site:linkedin.com/in",
+      "industrywire.example",
+      "marketindex.example",
+      "VP of Engineering",
+      "Latest Industry News",
+      "Recent Careers",
+      "Directories &amp; Talent Rosters",
+      "Browse by category",
+      "Research Web",
+      "Research Navigation",
+    ]) {
+      assert.ok(!html.includes(forbidden), `blank search portal must not contain ${forbidden}`);
+    }
+    for (const page of scenario.pages) {
+      assert.ok(!html.includes(page.url), `blank search portal must not list ${page.url}`);
+    }
+
+    for (const emptyUrl of [
+      "https://search.test/search",
+      "https://search.test/?q=",
+      "https://search.test/?q=%20%20",
+      "https://search.test/?kind=news",
+      "https://search.test/?q=&kind=careers",
+      "https://search.test/?tab=staff",
+    ]) {
+      const emptyRes = publicWeb(new URL(emptyUrl), world);
+      assert.equal(emptyRes.status, 200, `expected 200 for ${emptyUrl}`);
+      assert.equal(await emptyRes.text(), html, `${emptyUrl} must render blank search portal with no listings`);
+    }
   });
 
-  test("searches published pages with site/phrase/kind filters and hides future pages until publishedAt", async () => {
+  test("supports ordinary typed search with site/phrase filters and hides future pages until publishedAt", async () => {
     const scenario = generateCompact(1, EPOCH, DAYS);
     const epochMs = Date.parse(EPOCH);
     const atEpoch = stubWorld(scenario, EPOCH);
@@ -92,20 +121,16 @@ describe("publicWeb", () => {
     const futurePage = scenario.pages.find((p) => p.kind === "news" && Date.parse(p.publishedAt) > epochMs)!;
     assert.ok(initialCo && futurePage);
 
-    const hitRes = publicWeb(
-      new URL(`https://search.test/?q=${encodeURIComponent(`"${initialCo.name}"`)}`),
-      atEpoch,
-      [],
-    );
+    const hitRes = publicWeb(new URL(`https://search.test/?q=${encodeURIComponent(`"${initialCo.name}"`)}`), atEpoch);
     assert.equal(hitRes.status, 200);
     const hitHtml = await hitRes.text();
     assertNoRemoteAssets(hitHtml);
     assert.ok(hitHtml.includes(`https://${initialCo.domain}/`));
+    assert.ok(!hitHtml.includes("Staff Inbox") && !hitHtml.includes("/staff") && !hitHtml.includes("Filter by page type"));
 
     const profileRes = publicWeb(
-      new URL(`https://search.test/?q=${encodeURIComponent(`site:linkedin.com/in "${initialCo.name}"`)}&kind=profile`),
+      new URL(`https://search.test/?q=${encodeURIComponent(`site:linkedin.com/in "${initialCo.name}"`)}`),
       atEpoch,
-      [],
     );
     const profileHtml = await profileRes.text();
     assert.ok(profileHtml.includes("https://www.linkedin.com/in/"));
@@ -115,51 +140,20 @@ describe("publicWeb", () => {
     const earlySearch = await publicWeb(
       new URL(`https://search.test/?q=${encodeURIComponent(`"${futureQuery}"`)}`),
       atEpoch,
-      [],
     ).text();
     assert.ok(!earlySearch.includes(futurePage.url), "future page must not appear in search before publishedAt");
 
     const lateSearch = await publicWeb(
       new URL(`https://search.test/?q=${encodeURIComponent(`"${futureQuery}"`)}`),
       atEnd,
-      [],
     ).text();
     assert.ok(lateSearch.includes(futurePage.url), "page must appear in search once published");
 
-    const missHtml = await publicWeb(new URL("https://search.test/?q=zxqvnotarealterm999"), atEpoch, []).text();
+    const missHtml = await publicWeb(new URL("https://search.test/?q=zxqvnotarealterm999"), atEpoch).text();
     assert.match(missHtml, /No published pages matched/);
   });
 
-  test("staff inbox exposes only posted public lines, tracks live updates, and never leaks scenario referrals", async () => {
-    const scenario = generateCompact(1, EPOCH, DAYS);
-    const world = stubWorld(scenario, EPOCH);
-    const posted: string[] = [];
-
-    const emptyRes = publicWeb(new URL("https://search.test/staff"), world, posted);
-    assert.equal(emptyRes.status, 200);
-    const emptyHtml = await emptyRes.text();
-    assertNoRemoteAssets(emptyHtml);
-    assert.match(emptyHtml, /No staff notes have been posted yet/);
-    for (const ref of scenario.referrals) {
-      assert.ok(!emptyHtml.includes(ref.says), `unposted referral ${ref.id} leaked into staff inbox`);
-    }
-
-    const firstProfile = scenario.pages.find((p) => p.kind === "profile" && Date.parse(p.publishedAt) <= Date.parse(EPOCH))!;
-    posted.push(`Recruiter, hot client referral: Warm intro (${firstProfile.url}).`);
-
-    const liveRes = publicWeb(new URL("https://search.test/?tab=staff"), world, posted);
-    assert.equal(liveRes.status, 200);
-    const liveHtml = await liveRes.text();
-    assert.ok(liveHtml.includes("Staff Note #1"));
-    assert.ok(liveHtml.includes(`<a href="${firstProfile.url}">${firstProfile.url}</a>`));
-    assert.ok(liveHtml.includes('aria-label="1 posted notes">1</span>'));
-
-    const homeHtml = await publicWeb(new URL("https://search.test/"), world, posted).text();
-    assert.ok(homeHtml.includes("Staff Note #1"));
-    assert.ok(homeHtml.includes("View all (1)"));
-  });
-
-  test("renders structured hierarchy for profile, company site/team, careers/job, news, and directory pages", async () => {
+  test("renders structured hierarchy, genuine links, related company/news, and publication gating on actual sites", async () => {
     const scenario = generateCompact(1, EPOCH, DAYS);
     const epochMs = Date.parse(EPOCH);
     const atEpoch = stubWorld(scenario, EPOCH);
@@ -181,38 +175,39 @@ describe("publicWeb", () => {
     const dirPage = scenario.pages.find((p) => p.kind === "directory" && Date.parse(p.publishedAt) <= epochMs)!;
     assert.ok(jobPage && newsPage && dmProfile && dirPage);
 
-    // Company overview: subnav + published open roles + company news sidebar
-    const siteHtml = await publicWeb(new URL(siteUrl), atEpoch, []).text();
+    // Company overview: subnav + published open roles + company news sidebar, no Research Navigation or staff links
+    const siteHtml = await publicWeb(new URL(siteUrl), atEpoch).text();
     assertNoRemoteAssets(siteHtml);
     assert.match(siteHtml, /<nav class="subnav" aria-label="Company sections">/);
     assert.ok(siteHtml.includes(`href="${teamUrl}"`));
     assert.ok(siteHtml.includes(`href="${careersUrl}"`));
     assert.ok(siteHtml.includes(`href="${jobPage.url}"`));
     assert.ok(siteHtml.includes(`href="${newsPage.url}"`));
+    assert.ok(!siteHtml.includes("Research Navigation") && !siteHtml.includes("Staff Inbox") && !siteHtml.includes("/staff"));
 
     // Team page: Leadership Team cards with linked profiles
-    const teamHtml = await publicWeb(new URL(teamUrl), atEpoch, []).text();
+    const teamHtml = await publicWeb(new URL(teamUrl), atEpoch).text();
     assert.match(teamHtml, /Leadership Team/);
     assert.ok(teamHtml.includes(`href="${dmProfile.url}"`));
 
     // Careers overview + individual job detail with skills pills and role overview callout
-    const careersHtml = await publicWeb(new URL(careersUrl), atEpoch, []).text();
+    const careersHtml = await publicWeb(new URL(careersUrl), atEpoch).text();
     assert.match(careersHtml, /Open Positions/);
     assert.ok(careersHtml.includes(`href="${jobPage.url}"`));
 
-    const jobHtml = await publicWeb(new URL(jobPage.url), atEpoch, []).text();
+    const jobHtml = await publicWeb(new URL(jobPage.url), atEpoch).text();
     assert.match(jobHtml, /<ul class="tags">/);
     assert.match(jobHtml, /Role Overview/);
     assert.ok(jobHtml.includes(`href="${dmProfile.url}"`));
 
     // News article: editorial quote + featured company sidebar
-    const newsHtml = await publicWeb(new URL(newsPage.url), atEpoch, []).text();
+    const newsHtml = await publicWeb(new URL(newsPage.url), atEpoch).text();
     assert.match(newsHtml, /<blockquote class="quote">/);
     assert.match(newsHtml, /Featured Company/);
     assert.ok(newsHtml.includes(`href="${siteUrl}"`));
 
     // Profile: initials avatar, skills tags, company & hiring + related news sidebar
-    const profileHtml = await publicWeb(new URL(dmProfile.url), atEpoch, []).text();
+    const profileHtml = await publicWeb(new URL(dmProfile.url), atEpoch).text();
     assert.match(profileHtml, /<div class="avatar" aria-hidden="true">/);
     assert.match(profileHtml, /<ul class="tags">/);
     assert.match(profileHtml, /Company &amp; Hiring/);
@@ -220,7 +215,7 @@ describe("publicWeb", () => {
     assert.ok(profileHtml.includes(`href="${newsPage.url}"`));
 
     // Directory: listing count, entry cards, sibling directories
-    const dirHtml = await publicWeb(new URL(dirPage.url), atEpoch, []).text();
+    const dirHtml = await publicWeb(new URL(dirPage.url), atEpoch).text();
     assert.match(dirHtml, /Directory Entries/);
     assert.match(dirHtml, /More Directories/);
 
@@ -246,15 +241,15 @@ describe("publicWeb", () => {
       }
     }
     assert.ok(laterFixture, "expected a published company site with both future job and future news");
-    const earlyLaterSiteHtml = await publicWeb(new URL(laterFixture.site.url), atEpoch, []).text();
+    const earlyLaterSiteHtml = await publicWeb(new URL(laterFixture.site.url), atEpoch).text();
     assert.ok(!earlyLaterSiteHtml.includes(laterFixture.futureJob.url), "future job leaked on company overview before publishedAt");
     assert.ok(!earlyLaterSiteHtml.includes(laterFixture.futureNews.url), "future news leaked on company overview before publishedAt");
-    const lateLaterSiteHtml = await publicWeb(new URL(laterFixture.site.url), atEnd, []).text();
+    const lateLaterSiteHtml = await publicWeb(new URL(laterFixture.site.url), atEnd).text();
     assert.ok(lateLaterSiteHtml.includes(laterFixture.futureJob.url), "published job should appear once publishedAt arrives");
     assert.ok(lateLaterSiteHtml.includes(laterFixture.futureNews.url), "published news should appear once publishedAt arrives");
   });
 
-  test("fails closed with identical 404 HTML for future, unknown, and disallowed URLs", async () => {
+  test("fails closed with identical 404 HTML for future, unknown, /staff, and disallowed URLs", async () => {
     const scenario = generateCompact(1, EPOCH, DAYS);
     const epochMs = Date.parse(EPOCH);
     const atEpoch = stubWorld(scenario, EPOCH);
@@ -263,16 +258,21 @@ describe("publicWeb", () => {
     const futurePage = scenario.pages.find((p) => Date.parse(p.publishedAt) > epochMs)!;
     assert.ok(futurePage);
 
-    const futureRes = publicWeb(new URL(futurePage.url), atEpoch, []);
-    const unknownRes = publicWeb(new URL("https://does-not-exist.example/nope"), atEpoch, []);
+    const futureRes = publicWeb(new URL(futurePage.url), atEpoch);
+    const unknownRes = publicWeb(new URL("https://does-not-exist.example/nope"), atEpoch);
+    const staffRes = publicWeb(new URL("https://search.test/staff"), atEpoch);
     assert.equal(futureRes.status, 404);
     assert.equal(unknownRes.status, 404);
+    assert.equal(staffRes.status, 404);
     const futureHtml = await futureRes.text();
     const unknownHtml = await unknownRes.text();
+    const staffHtml = await staffRes.text();
     assert.equal(futureHtml, unknownHtml, "future unpublished pages must be indistinguishable from unknown pages");
+    assert.equal(staffHtml, unknownHtml, "/staff must fail closed identically to unknown pages");
     assert.ok(!futureHtml.includes(futurePage.text.split("\n")[0]!));
+    assert.ok(!futureHtml.includes("Staff Inbox") && !futureHtml.includes("/staff"));
 
-    const publishedRes = publicWeb(new URL(futurePage.url), atEnd, []);
+    const publishedRes = publicWeb(new URL(futurePage.url), atEnd);
     assert.equal(publishedRes.status, 200);
 
     const disallowed = [
@@ -284,12 +284,12 @@ describe("publicWeb", () => {
       "javascript:alert(1)",
     ];
     for (const raw of disallowed) {
-      const res = publicWeb(new URL(raw), atEpoch, []);
+      const res = publicWeb(new URL(raw), atEpoch);
       assert.equal(res.status, 404, `expected 404 for ${raw}`);
     }
   });
 
-  test("escapes HTML injection payloads across query, staff inbox, and synthetic page content", async () => {
+  test("escapes HTML injection payloads across query and synthetic page content", async () => {
     const scenario = generateCompact(1, EPOCH, DAYS);
     const xssPage: Page = {
       url: "https://xss-check.example/profile",
@@ -309,14 +309,10 @@ describe("publicWeb", () => {
     };
     const world = stubWorld({ ...scenario, pages: [...scenario.pages, xssPage] }, EPOCH);
     const evilQuery = `"><script>alert('q')</script><img src=x onerror=alert(1)>`;
-    const evilLines = [
-      `Staff <script>alert("line")</script> & <img src=x onerror=alert(1)> javascript:alert(3) https://xss-check.example/profile`,
-    ];
 
     const responses = [
-      publicWeb(new URL(`https://search.test/?q=${encodeURIComponent(evilQuery)}`), world, evilLines),
-      publicWeb(new URL("https://search.test/staff"), world, evilLines),
-      publicWeb(new URL(xssPage.url), world, evilLines),
+      publicWeb(new URL(`https://search.test/?q=${encodeURIComponent(evilQuery)}`), world),
+      publicWeb(new URL(xssPage.url), world),
     ];
 
     for (const res of responses) {
@@ -328,14 +324,11 @@ describe("publicWeb", () => {
       assert.ok(!html.includes('href="javascript:'), "javascript: href must never appear");
     }
 
-    const pageHtml = await publicWeb(new URL(xssPage.url), world, evilLines).text();
+    const pageHtml = await publicWeb(new URL(xssPage.url), world).text();
     assert.ok(pageHtml.includes("&lt;script&gt;alert(&quot;h1&quot;)&lt;/script&gt;"));
     assert.ok(pageHtml.includes("&lt;svg/onload=alert(1)&gt;"));
     assert.ok(pageHtml.includes("&#39;quoted&#39;"));
-
-    const staffHtml = await publicWeb(new URL("https://search.test/staff"), world, evilLines).text();
-    assert.ok(staffHtml.includes("&lt;script&gt;alert(&quot;line&quot;)&lt;/script&gt;"));
-    assert.ok(staffHtml.includes(`<a href="${xssPage.url}">${xssPage.url}</a>`));
+    assert.ok(!pageHtml.includes("<aside"), "page with no related links must omit empty sidebar");
   });
 
   test("never leaks private scenario truth or page metadata and preserves existing web provider API", async () => {
@@ -372,10 +365,10 @@ describe("publicWeb", () => {
 
     const samplePage = canaryPages[0]!;
     const htmls = await Promise.all([
-      publicWeb(new URL("https://search.test/"), world, []).text(),
-      publicWeb(new URL("https://search.test/staff"), world, []).text(),
-      publicWeb(new URL(`https://search.test/?q=${encodeURIComponent(canaryCompany.name)}`), world, []).text(),
-      publicWeb(new URL(samplePage.url), world, []).text(),
+      publicWeb(new URL("https://search.test/"), world).text(),
+      publicWeb(new URL("https://search.test/staff"), world).text(),
+      publicWeb(new URL(`https://search.test/?q=${encodeURIComponent(canaryCompany.name)}`), world).text(),
+      publicWeb(new URL(samplePage.url), world).text(),
     ]);
     const forbidden = [
       "CANARY_PRIVATE_REQ_TITLE",

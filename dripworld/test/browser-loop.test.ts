@@ -20,8 +20,8 @@ function fixture(t: TestContext) {
   const config = { runDir } as RunConfig;
   const options: Browse = { seat: "human", driver: "manual", goal: "Edit", steps: 2, seconds: 15 };
   const stats = () => ({ posted: 1, touches: 0, agreed: 0 });
-  const run = (launch: Parameters<typeof drive>[6]) =>
-    drive(config, {} as WorldPorts, [], options, stats, cancel.signal, launch);
+  const run = (launch: Parameters<typeof drive>[5]) =>
+    drive(config, {} as WorldPorts, options, stats, cancel.signal, launch);
   function respond(actions: Action[]) {
     let sent = 0;
     const operator = watch(exchange, (_, file) => {
@@ -47,7 +47,7 @@ test("manual decisions see committed Chromium frames; replay records actual pres
   respond([{ op: "click", x: 320, y: 100 }, { op: "type", text: "hidden-canary" }]);
   const browser = await chromium.launch({ executablePath: process.env.DW_CHROMIUM });
   t.after(() => browser.close());
-  const result = await run(async (_, __, ___, emit) => {
+  const result = await run(async (_, __, emit) => {
     const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT } });
     const { act, view } = controls(context, "about:blank", emit);
     const page = await context.newPage();

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { RunConfig, WorldPorts } from "../contract.ts";
-import { humanRoutes, liveStats, stressWorld } from "../image/run.ts";
+import { coldStart, humanRoutes, liveStats, stressWorld } from "../image/run.ts";
 import { generateCompact } from "../scenario/generate.ts";
 import { routes } from "../world/gateway.ts";
 import { assemble } from "../world/main.ts";
@@ -20,7 +20,45 @@ test("human runs deny both Worker backends without changing the other seats or p
   assert.equal(human["api.twilio.com"], routes["api.twilio.com"]);
 });
 
-test("live stats follow the world's actual referral touches and preserve private conversions", async (t) => {
+test("browse keeps the roster and outreach responses but starts without referrals, warmth or job alerts", async (t) => {
+  const runDir = mkdtempSync(join(tmpdir(), "dw-cold-"));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const epoch = "2026-01-01T00:00:00.000Z";
+  const at = "2026-01-01T00:00:01.000Z";
+  const scenario = generateCompact(1, epoch, 1);
+  const roster = scenario.people.map((p) => p.id);
+  const company = scenario.companies.find((c) => c.private.needs.length)!;
+  company.private.needs[0].openAt = at;
+  scenario.people[0].private.warm = true;
+  assert.ok(scenario.referrals.length);
+  coldStart(scenario);
+  assert.deepEqual(scenario.referrals, []);
+  assert.deepEqual(scenario.people.map((p) => p.id), roster);
+  assert.ok(scenario.people.every((p) => !p.private.warm));
+  const received: string[] = [];
+  const world = assemble({ runDir } as RunConfig, scenario, {
+    browse: true,
+    clock: () => ({
+      now: () => new Date(at), quiescent: async () => true,
+      jump: async () => assert.fail("browser runs must not jump"),
+    }),
+    decide: () => async (s) => { received.push(s.kind); return []; },
+    email: async () => {}, phone: async () => {},
+  });
+  const stats = liveStats(world.ports);
+  await stressWorld(world, async (signal) => {
+    world.ports.stimulus({ actorId: company.private.decisionMakerId, thread: "outreach", at,
+      channel: "email", kind: "send", body: "", meta: {} });
+    await new Promise<void>((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      world.ports.schedule(at, resolve);
+    });
+  }, "browse");
+  assert.deepEqual(received, ["send"]);
+  assert.deepEqual(stats(), { posted: 0, touches: 0, agreed: 0 });
+});
+
+test("legacy live stats follow the world's actual referral touches and preserve private conversions", async (t) => {
   const runDir = mkdtempSync(join(tmpdir(), "dw-runtime-"));
   t.after(() => rmSync(runDir, { recursive: true, force: true }));
   const epoch = "2026-01-01T00:00:00.000Z";

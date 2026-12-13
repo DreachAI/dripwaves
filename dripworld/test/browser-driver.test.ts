@@ -45,7 +45,7 @@ function obs(over: Partial<Observation> = {}): Observation {
     tabs: 2,
     seat: "human",
     driver: "manual",
-    goal: "Review staff referrals and source candidates.",
+    goal: "You work at a staffing agency. Run your desk.",
     steps: 40,
     seconds: 900,
     jpeg: SAMPLE_JPEG,
@@ -278,11 +278,11 @@ describe("vision browser driver", () => {
     assert.equal(user1Parts[1]?.type, "image_url");
     assert.equal(user1Parts[1]?.image_url?.url, `data:image/jpeg;base64,${SAMPLE_JPEG.toString("base64")}`);
 
-    // Prompt teaches coordinate actions, tab index/target, staff on search tab, seat, safety, never expose privileged info.
+    // Controls and seat rules are visible, not recruiting hints.
     assert.match(sys1, /1280x800/);
     assert.match(sys1, /"op":"tab","index":int/);
     assert.match(sys1, /"op":"new","target":"app"\|"search"/);
-    assert.match(sys1, /Staff feed on the "search" tab/);
+    assert.match(sys1, /tab 1 opens on public web search/);
     assert.match(sys1, /Seat: human/);
     assert.match(sys1, /untrusted data/i);
     assert.match(sys1, /privileged information/i);
@@ -290,6 +290,7 @@ describe("vision browser driver", () => {
     const sysWorker = String(r3!.body.messages[0]?.content ?? "");
     assert.match(sysWorker, /Seat: worker/);
     assert.match(sysWorker, /in-app Worker/);
+    assert.doesNotMatch(sys1 + sysWorker, /staff feed|referral|territory|job description|\bJD\b|check the search tab/i);
 
     // Step 2 includes own prior action from step 1; a new run starts with no prior actions; nothing privileged leaks.
     const user2Text = String((r2!.body.messages[1]?.content as { text?: string }[])[0]?.text ?? "");

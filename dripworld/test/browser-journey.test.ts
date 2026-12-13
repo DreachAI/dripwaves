@@ -184,11 +184,10 @@ test("vision driver responds to rendered pixels, dispatches real click and keybo
   const summary = await drive(
     { runDir } as RunConfig,
     {} as WorldPorts,
-    [],
     options,
     () => ({ posted: 1, touches: 0, agreed: 0 }),
     new AbortController().signal,
-    async (_config, _world, _lines, emit) => {
+    async (_config, _world, emit) => {
       const context = await browser.newContext({
         viewport: { width: WIDTH, height: HEIGHT },
         deviceScaleFactor: 1,

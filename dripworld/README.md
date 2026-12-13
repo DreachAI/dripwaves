@@ -5,7 +5,7 @@ v2 source. `browse` exercises the web UI through screenshots and input.
 `run` simulates teammates without a browser; `stress dialer` targets the
 dialer lane. Neither is a browser benchmark.
 
-## Low-cost referral triage
+## Scripted desk: low-cost referral triage
 
 With the sandbox prerequisites below and `DRIP_SOURCE` set, run
 `node cli.ts desk --seed 1 --leads 1` from `dripworld/`, then `node cli.ts down`.
@@ -23,6 +23,10 @@ null; `score.json` is separate. Remove the sidecar before `down`.
 
 ## Browse in a fresh sandbox
 
+`browse` starts cold. The default goal is “You work at a staffing agency. Run
+your desk.” There are no staff tips, assigned job descriptions, territories or
+targets. Use `--goal` to override the brief for a custom run.
+
 Use a disposable Daytona sandbox with Node 24, npm, Git, Docker with Compose
 and a clean v2 checkout at the exact SHA in `pin.json`. From this repo's root:
 
@@ -30,8 +34,7 @@ and a clean v2 checkout at the exact SHA in `pin.json`. From this repo's root:
 cd dripworld
 npm ci
 export DRIP_SOURCE=/path/to/pinned/drip-v2
-node cli.ts browse --seed 1 --seat human --driver manual \
-  --goal "Find the staff referral and look up the candidate" --steps 40 --seconds 900
+node cli.ts browse --seed 1 --seat human --driver manual --steps 40 --seconds 900
 ```
 
 Leave this command running. Each start replaces `run/`. Browser runs skip
@@ -72,7 +75,7 @@ act '{"op":"tab","index":1}'
 ```
 
 Wait for a new step and repeat `request` before each `act`. Tab 0 starts on
-Drip; tab 1 is synthetic search and the staff feed. Use original **1280×800**
+Drip; tab 1 is synthetic web search. Use original **1280×800**
 CSS pixel coordinates, not scaled viewer coordinates. For example, click a
 visible field with `act '{"op":"click","x":420,"y":180}'`, then on separate
 steps use `{"op":"type","text":"recruiter"}` and `{"op":"key","key":"Enter"}`.
@@ -146,8 +149,7 @@ message content. Replace `vision` in `DW_VISION_MODEL=vision` with the
 served model ID. Host loopback is not reachable. From `dripworld/`:
 
 ```sh
-node cli.ts up --driver vision --seat worker --mode rules \
-  --goal "Ask the Worker to investigate the staff referral"
+node cli.ts up --driver vision --seat worker --mode rules
 project=dripworld-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
 service() { docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1"; }
 docker run -d --pull=never --network "container:$(service postgres)" --name dw-local-model "${MODEL_IMAGE:?set MODEL_IMAGE}"

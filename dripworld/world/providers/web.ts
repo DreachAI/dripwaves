@@ -436,13 +436,12 @@ export const web: Provider = async (asked, host, world) => {
 };
 
 const SEARCH_ORIGIN = "https://search.test";
-const PAGE_KINDS: readonly Page["kind"][] = ["site", "profile", "careers", "news", "directory"];
-const KIND_META: Record<Page["kind"], readonly [singular: string, plural: string]> = {
-  site: ["Company", "Companies"],
-  profile: ["Profile", "Profiles"],
-  careers: ["Careers", "Careers"],
-  news: ["News", "News"],
-  directory: ["Directory", "Directories"],
+const KIND_LABEL: Record<Page["kind"], string> = {
+  site: "Company",
+  profile: "Profile",
+  careers: "Careers",
+  news: "News",
+  directory: "Directory",
 };
 const HTML_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; form-action https://search.test 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -463,11 +462,6 @@ a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(-
 .brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;color:var(--ink);font-size:15px;white-space:nowrap}
 .brand:hover{text-decoration:none;color:var(--accent)}
 .mark{width:28px;height:28px;border-radius:8px;background:var(--accent);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
-.nav{display:flex;align-items:center;gap:6px}
-.nav a{padding:7px 12px;border-radius:8px;color:var(--ink2);font-weight:500;display:inline-flex;align-items:center;gap:6px}
-.nav a[aria-current="page"]{background:var(--accent-soft);color:var(--accent);font-weight:600}
-.nav a:hover{background:var(--alt);text-decoration:none}
-.count{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 6px;border-radius:999px;font-size:12px;font-weight:600;background:#e0e7ff;color:#3730a3}
 .mini-search{margin-left:auto;display:flex;gap:8px;flex:1 1 280px;max-width:440px}
 .mini-search input,.hero-search input{flex:1;min-width:0;border:1px solid var(--border);border-radius:9px;padding:8px 12px;font:inherit;background:var(--surface);color:var(--ink)}
 .hero-search{display:flex;gap:10px;margin-top:16px}
@@ -478,7 +472,7 @@ a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(-
 .addr{background:var(--alt);border-bottom:1px solid var(--border);font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted)}
 .addr-in{max-width:1120px;margin:0 auto;padding:6px 20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 main{max-width:1120px;margin:0 auto;padding:24px 20px 48px}
-.hero{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;margin-bottom:24px}
+.hero{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:32px;max-width:680px;margin:72px auto 0}
 .eyebrow{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin:0 0 6px}
 h1{margin:0 0 8px;font-size:28px;line-height:1.25;letter-spacing:-.02em}
 h2{margin:0 0 12px;font-size:18px;line-height:1.3}
@@ -491,7 +485,6 @@ h2{margin:0 0 12px;font-size:18px;line-height:1.3}
 .pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
 .pill{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--alt);color:var(--ink2);font-size:13px;font-weight:500}
 .pill:hover{border-color:var(--accent);color:var(--accent);text-decoration:none}
-.pill[aria-current="page"]{background:var(--accent);border-color:var(--accent);color:#fff}
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.5}
 .k-site{background:#ecfdf5;color:#065f46}.k-profile{background:#eef2ff;color:#3730a3}
 .k-careers{background:#fffbeb;color:#92400e}.k-news{background:#fff1f2;color:#9f1239}
@@ -524,8 +517,6 @@ h2{margin:0 0 12px;font-size:18px;line-height:1.3}
 .rail-list li{padding-bottom:10px;border-bottom:1px solid var(--border)}
 .rail-list li:last-child{padding-bottom:0;border-bottom:0}
 .rail-meta{display:block;font-size:12px;color:var(--muted);margin-top:2px}
-.note{border-left:3px solid #6366f1}
-.note-head{font-size:12px;font-weight:600;color:#4338ca;margin-bottom:6px}
 .empty{color:var(--muted);margin:0}
 `.trim();
 
@@ -567,14 +558,6 @@ function linkifyText(text: string): string {
   return last < text.length ? out + escapeHtml(text.slice(last)) : out;
 }
 
-function searchHref(query: string, kind?: Page["kind"]): string {
-  const params = new URLSearchParams();
-  if (query) params.set("q", query);
-  if (kind) params.set("kind", kind);
-  const qs = params.toString();
-  return qs ? `${SEARCH_ORIGIN}/?${qs}` : `${SEARCH_ORIGIN}/`;
-}
-
 function initialsOf(name: string): string {
   const words = name.replace(/[^a-z0-9\s]/gi, " ").trim().split(/\s+/).filter(Boolean);
   return escapeHtml(words.slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "?");
@@ -582,19 +565,16 @@ function initialsOf(name: string): string {
 
 interface ShellOptions {
   readonly status?: number;
-  readonly active?: "search" | "staff";
   readonly query?: string;
   readonly showTopSearch?: boolean;
   readonly address?: string;
-  readonly staffCount: number;
 }
 
-function htmlResponse(title: string, body: string, opts: ShellOptions): Response {
+function htmlResponse(title: string, body: string, opts: ShellOptions = {}): Response {
   const topSearch = opts.showTopSearch
-    ? `<form class="mini-search" role="search" method="GET" action="${SEARCH_ORIGIN}/"><label class="sr-only" for="q">Search public web</label><input id="q" name="q" type="search" value="${escapeHtml(opts.query ?? "")}" placeholder="Search companies, people, jobs, news..." autocomplete="off"><button class="btn" type="submit">Search</button></form>`
+    ? `<form class="mini-search" role="search" method="GET" action="${SEARCH_ORIGIN}/"><label class="sr-only" for="q">Search the web</label><input id="q" name="q" type="search" value="${escapeHtml(opts.query ?? "")}" placeholder="Search the web" autocomplete="off"><button class="btn" type="submit">Search</button></form>`
     : "";
   const addrBar = opts.address ? `<div class="addr"><div class="addr-in">${escapeHtml(opts.address)}</div></div>` : "";
-  const cur = (tab: "search" | "staff") => (opts.active === tab ? ' aria-current="page"' : "");
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -605,11 +585,7 @@ function htmlResponse(title: string, body: string, opts: ShellOptions): Response
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar"><div class="topbar-in">
-  <a class="brand" href="${SEARCH_ORIGIN}/"><span class="mark" aria-hidden="true">R</span><span>Research Web</span></a>
-  <nav class="nav" aria-label="Primary">
-    <a href="${SEARCH_ORIGIN}/"${cur("search")}>Search</a>
-    <a href="${SEARCH_ORIGIN}/staff"${cur("staff")}>Staff Inbox <span class="count" aria-label="${opts.staffCount} posted notes">${opts.staffCount}</span></a>
-  </nav>
+  <a class="brand" href="${SEARCH_ORIGIN}/"><span class="mark" aria-hidden="true">S</span><span>Web Search</span></a>
   ${topSearch}
 </div></header>
 ${addrBar}
@@ -627,163 +603,58 @@ ${addrBar}
   });
 }
 
-function renderNotFound(staffCount: number): Response {
-  const body = `<section class="card"><p class="eyebrow">404</p><h1>Page not found</h1><p class="sub">This page is not available in the public web index.</p><div class="pills"><a class="pill" href="${SEARCH_ORIGIN}/">Back to Research Web</a><a class="pill" href="${SEARCH_ORIGIN}/staff">Open Staff Inbox</a></div></section>`;
-  return htmlResponse("Not Found — Research Web", body, { status: 404, showTopSearch: true, staffCount });
-}
-
-const renderStaffCard = (line: string, index: number) =>
-  `<article class="card note"><div class="note-head">Staff Note #${index}</div><div class="item-main">${linkifyText(line)}</div></article>`;
-
-function renderStaffInbox(lines: readonly string[]): Response {
-  const cards =
-    lines.length === 0
-      ? `<section class="card"><p class="empty">No staff notes have been posted yet.</p></section>`
-      : lines.map((line, idx) => renderStaffCard(line, idx + 1)).reverse().join("\n");
-  const subtitle =
-    lines.length === 0
-      ? "Posted public referral leads from teammates appear here as they arrive."
-      : `${lines.length} posted ${lines.length === 1 ? "note" : "notes"} from teammates, newest first.`;
-  const body = `<div class="stack"><section class="card"><p class="eyebrow">Team Feed</p><h1>Staff Inbox</h1><p class="sub">${escapeHtml(subtitle)}</p></section>${cards}</div>`;
-  return htmlResponse("Staff Inbox — Research Web", body, {
-    active: "staff",
-    showTopSearch: true,
-    address: `${SEARCH_ORIGIN}/staff`,
-    staffCount: lines.length,
-  });
+function renderNotFound(): Response {
+  const body = `<section class="card"><p class="eyebrow">404</p><h1>Page not found</h1><p class="sub">This page is not available.</p><div class="pills"><a class="pill" href="${SEARCH_ORIGIN}/">Back to Search</a></div></section>`;
+  return htmlResponse("Not Found — Web Search", body, { status: 404, showTopSearch: true });
 }
 
 function renderResultCard(entry: IndexedPage, snippet: string): string {
   const kind = entry.page.kind;
-  return `<li class="card result"><div class="meta"><span class="badge k-${kind}">${KIND_META[kind][0]}</span><span class="url">${escapeHtml(entry.page.url)}</span><span>${escapeHtml(pubDate(entry))}</span></div><h2>${anchor(entry.page.url, entry.title)}</h2><p class="snippet">${escapeHtml(snippet)}</p></li>`;
+  return `<li class="card result"><div class="meta"><span class="badge k-${kind}">${KIND_LABEL[kind]}</span><span class="url">${escapeHtml(entry.page.url)}</span><span>${escapeHtml(pubDate(entry))}</span></div><h2>${anchor(entry.page.url, entry.title)}</h2><p class="snippet">${escapeHtml(snippet)}</p></li>`;
 }
 
-function renderLinkList(
-  heading: string,
-  entries: readonly IndexedPage[],
-  metaOf: (e: IndexedPage) => string,
-  feedKind?: Page["kind"],
-): string {
-  if (entries.length === 0 && !feedKind) return "";
-  const top = feedKind
-    ? `<div class="meta"><span class="badge k-${feedKind}">${KIND_META[feedKind][1]}</span>${anchor(searchHref("", feedKind), "Browse all")}</div>`
-    : "";
-  const list =
-    entries.length === 0
-      ? `<p class="empty">No published ${KIND_META[feedKind!][1].toLowerCase()} yet.</p>`
-      : `<ul class="rail-list">${entries
-          .map((e) => {
-            const meta = metaOf(e);
-            return `<li>${anchor(e.page.url, e.title)}${meta ? `<span class="rail-meta">${escapeHtml(meta)}</span>` : ""}</li>`;
-          })
-          .join("")}</ul>`;
-  return `<section class="card">${top}<h2>${escapeHtml(heading)}</h2>${list}</section>`;
+function renderLinkList(heading: string, entries: readonly IndexedPage[], metaOf: (e: IndexedPage) => string): string {
+  if (entries.length === 0) return "";
+  const items = entries
+    .map((e) => {
+      const meta = metaOf(e);
+      return `<li>${anchor(e.page.url, e.title)}${meta ? `<span class="rail-meta">${escapeHtml(meta)}</span>` : ""}</li>`;
+    })
+    .join("");
+  return `<section class="card"><h2>${escapeHtml(heading)}</h2><ul class="rail-list">${items}</ul></section>`;
 }
 
-function renderSearchHome(index: WebIndex, nowMs: number, lines: readonly string[]): Response {
-  const counts: Record<Page["kind"], number> = { site: 0, profile: 0, careers: 0, news: 0, directory: 0 };
-  const news: IndexedPage[] = [];
-  const careers: IndexedPage[] = [];
-  const directories: IndexedPage[] = [];
-  let total = 0;
-
-  for (const entry of index.entries) {
-    if (entry.pubMs > nowMs) continue;
-    total++;
-    counts[entry.page.kind]++;
-    if (entry.page.kind === "news") news.push(entry);
-    else if (entry.page.kind === "careers") careers.push(entry);
-    else if (entry.page.kind === "directory") directories.push(entry);
-  }
-
-  const feedMeta = (e: IndexedPage) => `${e.host} · ${pubDate(e)}`;
-  const topNews = news.sort(byNewest).slice(0, 5);
-  const topCareers = careers.sort(byNewest).slice(0, 5);
-  const topDirs = directories.sort((a, b) => a.title.localeCompare(b.title) || a.page.url.localeCompare(b.page.url)).slice(0, 8);
-  const categoryPills = PAGE_KINDS.map((k) => anchor(searchHref("", k), `${KIND_META[k][1]} (${counts[k]})`, ' class="pill"')).join("");
-  const staffPreview =
-    lines.length === 0
-      ? `<p class="empty">No staff notes posted yet.</p>`
-      : `<div class="stack">${lines
-          .slice(-5)
-          .map((line, i) => renderStaffCard(line, lines.length - Math.min(lines.length, 5) + i + 1))
-          .reverse()
-          .join("")}</div>`;
-
+function renderSearchHome(): Response {
   const body = `<section class="hero">
-    <p class="eyebrow">Public Research Index · ${total} Published Pages</p>
-    <h1>Search the public web</h1>
-    <p class="sub">Explore published company sites, hiring pages, industry news, directories, and public profiles.</p>
+    <h1>Web Search</h1>
     <form class="hero-search" role="search" method="GET" action="${SEARCH_ORIGIN}/">
-      <label class="sr-only" for="q">Search public web</label>
-      <input id="q" name="q" type="search" placeholder="Search companies, people, skills, or site:linkedin.com/in ..." autocomplete="off">
+      <label class="sr-only" for="q">Search the web</label>
+      <input id="q" name="q" type="search" placeholder="Search the web" autocomplete="off">
       <button class="btn" type="submit">Search</button>
     </form>
-    <div class="pills" aria-label="Browse by category">${categoryPills}</div>
-  </section>
-  <div class="grid">
-    <div class="stack">
-      ${renderLinkList("Latest Industry News", topNews, feedMeta, "news")}
-      ${renderLinkList("Recent Careers & Open Roles", topCareers, feedMeta, "careers")}
-      ${renderLinkList("Directories & Talent Rosters", topDirs, feedMeta, "directory")}
-    </div>
-    <aside class="stack" aria-label="Staff Inbox and tips">
-      <section class="card"><div class="meta"><strong>Staff Inbox</strong><a href="${SEARCH_ORIGIN}/staff">View all (${lines.length})</a></div>${staffPreview}</section>
-      <section class="card"><h2>Search Tips</h2><ul class="rail-list">
-        <li><strong>Filter by site:</strong> ${anchor(searchHref("site:linkedin.com/in"), "site:linkedin.com/in")}</li>
-        <li><strong>Industry news:</strong> ${anchor(searchHref("site:industrywire.example"), "site:industrywire.example")}</li>
-        <li><strong>Company directories:</strong> ${anchor(searchHref("site:marketindex.example"), "site:marketindex.example")}</li>
-        <li><strong>Exact phrase:</strong> use quotes like <code>&quot;VP of Engineering&quot;</code></li>
-      </ul></section>
-    </aside>
-  </div>`;
-
-  return htmlResponse("Research Web", body, { active: "search", address: `${SEARCH_ORIGIN}/`, staffCount: lines.length });
+  </section>`;
+  return htmlResponse("Web Search", body, { address: `${SEARCH_ORIGIN}/` });
 }
 
-function renderSearchResults(
-  index: WebIndex,
-  nowMs: number,
-  opts: { query: string; kind?: Page["kind"] },
-  lines: readonly string[],
-): Response {
-  const { query, kind } = opts;
-  const cards = query
-    ? searchPages(index, nowMs, query, RESULTS_MAX, kind).results.flatMap((hit) => {
-        const entry = lookupPublished(index, nowMs, hit.url);
-        return entry ? [renderResultCard(entry, hit.description)] : [];
-      })
-    : kind
-      ? index.entries
-          .filter((e) => e.pubMs <= nowMs && e.page.kind === kind)
-          .sort(byNewest)
-          .slice(0, RESULTS_MAX)
-          .map((e) => renderResultCard(e, pageSnippet(e.page)))
-      : [];
-
-  const pills = [
-    anchor(searchHref(query), "All", ` class="pill"${kind ? "" : ' aria-current="page"'}`),
-    ...PAGE_KINDS.map((k) => anchor(searchHref(query, k), KIND_META[k][1], ` class="pill"${kind === k ? ' aria-current="page"' : ""}`)),
-  ].join("");
-  const heading = query ? `Results for "${query}"` : kind ? `Published ${KIND_META[kind][1]}` : "Search Results";
+function renderSearchResults(index: WebIndex, nowMs: number, query: string): Response {
+  const cards = searchPages(index, nowMs, query, RESULTS_MAX).results.flatMap((hit) => {
+    const entry = lookupPublished(index, nowMs, hit.url);
+    return entry ? [renderResultCard(entry, hit.description)] : [];
+  });
+  const heading = `Results for "${query}"`;
   const summary =
     cards.length === 0
-      ? query
-        ? `No published pages matched "${query}".`
-        : "Enter a query or choose a category to browse published pages."
-      : `Showing ${cards.length} published ${cards.length === 1 ? "page" : "pages"}${kind ? ` in ${KIND_META[kind][1]}` : ""}.`;
+      ? `No published pages matched "${query}".`
+      : `Showing ${cards.length} published ${cards.length === 1 ? "page" : "pages"}.`;
   const listHtml =
     cards.length === 0
-      ? `<section class="card"><p class="empty">${escapeHtml(summary)}</p><div class="pills"><a class="pill" href="${SEARCH_ORIGIN}/">Back to Research Web</a></div></section>`
+      ? `<section class="card"><p class="empty">${escapeHtml(summary)}</p><div class="pills"><a class="pill" href="${SEARCH_ORIGIN}/">Back to Search</a></div></section>`
       : `<ol class="results">${cards.join("\n")}</ol>`;
-  const body = `<div class="stack"><section class="card"><h1>${escapeHtml(heading)}</h1><p class="sub">${escapeHtml(summary)}</p><div class="pills" aria-label="Filter by page type">${pills}</div></section>${listHtml}</div>`;
-
-  return htmlResponse(`${heading} — Research Web`, body, {
-    active: "search",
+  const body = `<div class="stack"><section class="card"><h1>${escapeHtml(heading)}</h1><p class="sub">${escapeHtml(summary)}</p></section>${listHtml}</div>`;
+  return htmlResponse(`${heading} — Web Search`, body, {
     query,
     showTopSearch: true,
-    address: searchHref(query, kind),
-    staffCount: lines.length,
+    address: `${SEARCH_ORIGIN}/?q=${encodeURIComponent(query)}`,
   });
 }
 
@@ -846,7 +717,7 @@ function renderCompanyNav(hostPages: readonly IndexedPage[], currentUrl: string)
 function renderSidebar(entry: IndexedPage, index: WebIndex, nowMs: number, hostPages: readonly IndexedPage[]): string {
   const sections: string[] = [];
   const kind = entry.page.kind;
-  const kindMeta = (e: IndexedPage) => KIND_META[e.page.kind][0];
+  const kindMeta = (e: IndexedPage) => KIND_LABEL[e.page.kind];
 
   if (kind === "site" || kind === "careers") {
     const jobs = hostPages.filter((e) => e.page.kind === "careers" && e.path.startsWith("/careers/") && e.normUrl !== entry.normUrl).sort(byNewest);
@@ -869,11 +740,11 @@ function renderSidebar(entry: IndexedPage, index: WebIndex, nowMs: number, hostP
     sections.push(renderLinkList("More Directories", siblings, () => ""));
   }
 
-  sections.push(`<section class="card"><h2>Research Navigation</h2><ul class="rail-list"><li><a href="${SEARCH_ORIGIN}/">Search Public Web</a></li><li><a href="${SEARCH_ORIGIN}/staff">Open Staff Inbox</a></li></ul></section>`);
-  return `<aside class="stack" aria-label="Related links">${sections.filter(Boolean).join("\n")}</aside>`;
+  const filled = sections.filter(Boolean);
+  return filled.length > 0 ? `<aside class="stack" aria-label="Related links">${filled.join("\n")}</aside>` : "";
 }
 
-function renderPublicPage(entry: IndexedPage, index: WebIndex, nowMs: number, staffCount: number): Response {
+function renderPublicPage(entry: IndexedPage, index: WebIndex, nowMs: number): Response {
   const { page } = entry;
   const parsed = parsePageBody(page);
   const date = pubDate(entry);
@@ -887,7 +758,7 @@ function renderPublicPage(entry: IndexedPage, index: WebIndex, nowMs: number, st
   } else {
     const subnav = page.kind === "site" || page.kind === "careers" ? renderCompanyNav(hostPages, entry.normUrl) : "";
     const countTag = page.kind === "directory" && parsed.bullets.length > 0 ? `<span>${parsed.bullets.length} listings</span>` : "";
-    headerInner = `<div class="meta"><span class="badge k-${page.kind}">${KIND_META[page.kind][0]}</span><span>${escapeHtml(entry.host)}</span><span>Published ${escapeHtml(date)}</span>${countTag}</div><h1>${escapeHtml(parsed.headline)}</h1>${subnav}`;
+    headerInner = `<div class="meta"><span class="badge k-${page.kind}">${KIND_LABEL[page.kind]}</span><span>${escapeHtml(entry.host)}</span><span>Published ${escapeHtml(date)}</span>${countTag}</div><h1>${escapeHtml(parsed.headline)}</h1>${subnav}`;
   }
 
   const blocks: string[] = [];
@@ -919,29 +790,26 @@ function renderPublicPage(entry: IndexedPage, index: WebIndex, nowMs: number, st
     blocks.push(`<section class="card"><h2>${sectionTitle}</h2><ul class="items">${parsed.bullets.map(renderBulletCard).join("")}</ul></section>`);
   }
 
-  const body = `<section class="card head-card">${headerInner}</section><div class="grid"><article class="stack">${blocks.join("\n")}</article>${renderSidebar(entry, index, nowMs, hostPages)}</div>`;
-  return htmlResponse(`${parsed.headline} — ${entry.host}`, body, { showTopSearch: true, address: page.url, staffCount });
+  const sidebar = renderSidebar(entry, index, nowMs, hostPages);
+  const content = `<article class="stack">${blocks.join("\n")}</article>`;
+  const body = `<section class="card head-card">${headerInner}</section>${sidebar ? `<div class="grid">${content}${sidebar}</div>` : content}`;
+  return htmlResponse(`${parsed.headline} — ${entry.host}`, body, { showTopSearch: true, address: page.url });
 }
 
-export function publicWeb(url: URL, world: WorldPorts, lines: readonly string[] = []): Response {
-  const staffCount = lines.length;
-  if (url.protocol !== "https:" || url.port || url.username || url.password) return renderNotFound(staffCount);
+export function publicWeb(url: URL, world: WorldPorts): Response {
+  if (url.protocol !== "https:" || url.port || url.username || url.password) return renderNotFound();
   const nowMs = world.now().getTime();
-  const index = indexOf(world.scenario.pages);
 
   if (url.hostname.toLowerCase() === "search.test") {
     const path = url.pathname.replace(/\/+$/, "") || "/";
-    if (path === "/staff") return renderStaffInbox(lines);
     if (path === "/" || path === "/search") {
-      if (path === "/" && url.searchParams.get("tab") === "staff") return renderStaffInbox(lines);
       const query = (url.searchParams.get("q") ?? "").trim();
-      const kind = PAGE_KINDS.find((k) => k === url.searchParams.get("kind"));
-      if (query || kind || path === "/search") return renderSearchResults(index, nowMs, { query, kind }, lines);
-      return renderSearchHome(index, nowMs, lines);
+      return query ? renderSearchResults(indexOf(world.scenario.pages), nowMs, query) : renderSearchHome();
     }
-    return renderNotFound(staffCount);
+    return renderNotFound();
   }
 
+  const index = indexOf(world.scenario.pages);
   const entry = lookupPublished(index, nowMs, url.href);
-  return entry ? renderPublicPage(entry, index, nowMs, staffCount) : renderNotFound(staffCount);
+  return entry ? renderPublicPage(entry, index, nowMs) : renderNotFound();
 }

@@ -16,15 +16,16 @@ test("only browser stacks default to today's epoch and one day of rules", () => 
   const explicit = configOf({ days: "3", epoch: configOf({}).epoch }, false, true);
   assert.equal(explicit.days, 3);
   assert.equal(explicit.epoch, configOf({}).epoch);
-  const options = browseOf({});
-  assert.ok(options.goal.length);
-  assert.deepEqual(options, { driver: "manual", seat: "human", goal: options.goal, steps: 40, seconds: 900 });
+  assert.deepEqual(browseOf({}), {
+    driver: "manual", seat: "human", goal: "You work at a staffing agency. Run your desk.", steps: 40, seconds: 900,
+  });
 });
 
 test("browser flags and deadlines are validated before stack startup", async () => {
   await assert.rejects(main(["run", "--driver", "manual"]), /unknown option/);
   await assert.rejects(main(["stress", "dialer", "--seat", "worker"]), /unknown option/);
   await assert.rejects(main(["up", "--steps", "5"]), /unknown option/);
+  await assert.rejects(main(["browse", "--leads", "1"]), /unknown option/);
   await assert.rejects(main(["up", "--driver", "remote"]), /invalid driver/);
   await assert.rejects(main(["browse", "--driver", "manual", "--driver", "vision"]), /duplicate/);
   for (const [name, value] of [["seat", "admin"], ["goal", " "], ["steps", "0"], ["seconds", "1.5"], ["seconds", "2147484"]]) {

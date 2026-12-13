@@ -57,7 +57,7 @@ export function browseOf(options: Record<string, string>): Browse {
   const driver = options.driver ?? "manual";
   if (seat !== "human" && seat !== "worker") throw new Error("invalid seat");
   if (driver !== "manual" && driver !== "vision") throw new Error("invalid driver");
-  const goal = options.goal?.trim() ?? "Follow up on staff referrals and advance qualified candidates toward placement.";
+  const goal = options.goal?.trim() ?? "You work at a staffing agency. Run your desk.";
   if (!goal) throw new Error("invalid goal");
   const seconds = integer(options.seconds, 900, "seconds");
   if (seconds * 1000 > 2 ** 31 - 1) throw new Error("invalid seconds");

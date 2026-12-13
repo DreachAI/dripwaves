@@ -345,39 +345,6 @@ export function deskStaff(world: WorldPorts, count: number) {
   });
 }
 
-// Browser-seat staff feed: exposes public referral lines without MCP asks, approval sweeps, dialer
-// rounds or stage listeners (no onStage, so the world follows real time and never jumps the clock).
-// Releases at most one day-one staff->recruiter referral immediately for short real-time demos,
-// marking accelerated releases in the ledger, and schedules later timed referrals at their real time.
-export async function browserStaff(
-  config: RunConfig,
-  scenario: Scenario,
-  keys: SandboxKeys,
-  world: WorldPorts,
-  seat: Browse["seat"],
-): Promise<string[]> {
-  const dayOneEnd = Date.parse(scenario.epoch) + DAY;
-  const immediate = timedStaff(scenario).find((ref) => Date.parse(ref.at) < dayOneEnd);
-  if (seat === "worker") await connect(config, scenario, keys, world);
-
-  const lines: string[] = [];
-
-  const release = (ref: Referral, accelerated = false) => {
-    lines.push(referralLine(ref, scenario.agency.teammates));
-    ledgerPosted(world, ref);
-    if (accelerated && typeof ref.at === "string") {
-      world.ledger({ kind: "provider", data: { provider: "browser_staff", op: "referral.accelerated", referralId: ref.id, scheduledAt: ref.at } });
-    }
-  };
-
-  for (const ref of scenario.referrals) {
-    world.ledger({ kind: "referral", data: { phase: "generated", referral: ref } });
-    if (ref === immediate) continue;
-    if (typeof ref.at === "string") {
-      world.schedule(iso(Math.max(Date.parse(ref.at), world.now().getTime())), () => release(ref));
-    }
-  }
-  if (immediate) release(immediate, Date.parse(immediate.at) > world.now().getTime());
-
-  return lines;
+export async function connectBrowser(seat: Browse["seat"], keys: SandboxKeys, world: WorldPorts): Promise<void> {
+  if (seat === "worker") await connect(world.config, world.scenario, keys, world);
 }

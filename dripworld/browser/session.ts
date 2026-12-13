@@ -81,7 +81,7 @@ async function forwarder(app: string) {
   return server;
 }
 
-export async function open(config: RunConfig, world: WorldPorts, lines: readonly string[],
+export async function open(config: RunConfig, world: WorldPorts,
   emit: (event: InputEvent) => void): Promise<Session> {
   const app = config.publicUrl;
   if (app !== "http://127.0.0.1:3100") throw new Error("Expected loopback web app");
@@ -114,7 +114,7 @@ export async function open(config: RunConfig, world: WorldPorts, lines: readonly
               (req.method() === "GET" || allowedPost(req, url.pathname)))
             return await route.continue();
           if (url.origin !== app && url.protocol === "https:" && req.method() === "GET" && req.isNavigationRequest()) {
-            const page = publicWeb(url, world, lines);
+            const page = publicWeb(url, world);
             return await route.fulfill({
               status: page.status, body: await page.text(), headers: Object.fromEntries(page.headers),
             });

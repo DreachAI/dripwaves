@@ -1,13 +1,84 @@
 # DripWorld
 
 DripWorld is an isolated, synthetic recruiting simulation for the pinned Drip
-v2 source. The stack and its components are under development: a full-stack
-golden run and dialer stress acceptance have **not been demonstrated**.
+v2 source. `browse` exercises the web UI through screenshots and input.
+`run` simulates teammates without a browser; `stress dialer` targets the
+dialer lane. Neither is a browser benchmark.
+
+## Browse in a fresh sandbox
+
+Use a disposable Daytona sandbox with Node 24, npm, Git, Docker with Compose
+and a clean v2 checkout at the exact SHA in `pin.json`. From this repo's root:
+
+```sh
+cd dripworld
+npm ci
+export DRIP_SOURCE=/path/to/pinned/drip-v2
+node cli.ts browse --seed 1 --seat human --driver manual \
+  --goal "Find the staff referral and look up the candidate" --steps 40 --seconds 900
+```
+
+Leave this command running. Each start replaces `run/`. Browser runs skip
+**WorkOS** entirely. A test fixture in the disposable build archive signs in
+the seeded recruiter; there is no identity server, login step or change to
+the original checkout.
+
+- **Seat:** `human` means do the work directly in the UI without the Worker.
+  `worker` means direct the in-app Worker through chat and approvals.
+- **Driver:** `manual` takes one action per screenshot from an operator or
+  external agent. `vision` asks a local model for that action instead.
+  `--mode rules` (default) scripts simulated providers, including Worker
+  responses. See [local vision](#local-vision) to attach a model.
+- **Budget:** by default, 40 decisions and 900 wall-clock seconds, including
+  time spent deciding. Browser time advances in real time from near now with
+  a one-day horizon. Keep the seed, goal, horizon and budgets fixed across seats.
+
+### Manual exchange
+
+In another shell in `dripworld/`, wait for `run/exchange/request.json`.
+Read the indicated JPEG, then atomically submit **one** `action.json` for
+that run and step. This example switches to the search tab:
+
+```sh
+request() {
+  observation=$(cat run/exchange/request.json) &&
+    node -e 'const r=JSON.parse(process.argv[1]);
+      console.log(r.step, r.goal, r.tab, `run/watch/${r.frame}.jpg`)' "$observation"
+}
+act() {
+  node -e 'const fs=require("node:fs"), d="run/exchange/";
+    const {run,step}=JSON.parse(process.argv[1]), action=JSON.parse(process.argv[2]);
+    fs.writeFileSync(d+"action.tmp", JSON.stringify({run,step,action}));
+    fs.renameSync(d+"action.tmp",d+"action.json")' "$observation" "$1"
+}
+request
+act '{"op":"tab","index":1}'
+```
+
+Wait for a new step and repeat `request` before each `act`. Tab 0 starts on
+Drip; tab 1 is synthetic search and the staff feed. Use original **1280×800**
+CSS pixel coordinates, not scaled viewer coordinates. For example, click a
+visible field with `act '{"op":"click","x":420,"y":180}'`, then on separate
+steps use `{"op":"type","text":"recruiter"}` and `{"op":"key","key":"Enter"}`.
+Finish with `act '{"op":"done"}'`, then `node cli.ts down` after the run exits.
+See [the action schema](browser/contract.ts) for allowed keys, scrolling,
+dragging, tab controls and waits. Use only the screenshot and request metadata
+to decide; no DOM, deep links, APIs, private files or viewer metrics.
+
+### Watch or replay
+
+Run `node viewer/server.ts` outside Compose and open its loopback URL.
+Scrub the recording or select **Live** to follow new frames and pointer
+events. Posted, Touches and Agreed count ledger events, not unique people.
+The final total comes from scoring, not the driver's `done` action.
+Pausing replay does not pause the benchmark or send browser input.
+For remote runs, privately mirror only `run/watch/` to the same path in a
+local checkout and run the viewer there. Screenshots can show typed text.
+Never publish the viewer or share the entire `run/` directory.
 
 ## Checks
 
-Run tests and builds in Daytona, not on the host. Node 24, npm, Git and Docker
-with Compose are required for the stack.
+Run tests and builds in Daytona, not on the host.
 
 ```sh
 cd dripworld
@@ -25,9 +96,8 @@ the separate pinned Worker reply-parser test.
 
 ## Stack lifecycle
 
-The CLI requires a clean tracked v2 checkout at the exact full SHA in
-`pin.json`. Set `DRIP_SOURCE` or pass `--source` to `up`, `run` or `stress`.
-The CLI builds images from a Git archive of that commit and records the source
+Instead of `DRIP_SOURCE`, pass `--source` to `up`, `browse`, `run` or `stress`.
+The CLI builds images from a Git archive of the pin and records the source
 and built image IDs in `run/image.json`; no image digest is assumed.
 
 ```sh
@@ -40,33 +110,48 @@ node cli.ts stress dialer --reps 3 --lines 5 --calls 2000 --chaos 0.2
 node cli.ts down
 ```
 
-`up` builds and starts the containers; `run` and `stress` each start a fresh
+`up` builds and starts the containers; `browse`, `run` and `stress` each start a fresh
 stack and then invoke the world. Stop an existing stack before starting
 another. `down` removes the Compose stack but leaves `run/`; the next start
 replaces that directory. Run output may include `scenario.json`, `truth.jsonl`,
 `score.json` or `stress.json`; their presence or contents do not by themselves
 prove acceptance.
 
-Start with `--days 1`. The default 90-day run can take hours: the clock
+For `run`, start with `--days 1`. The default 90-day run can take hours: the clock
 preserves Drip's two-minute mailbox polls so it won't skip incoming replies.
 
-Rules mode uses scripted actors and a scripted Worker search, not a learned
-model or proof that Drip can complete a placement.
+## Local vision
 
-### Run with a local model
+Use `up --driver vision` to prepare the browser stack without starting the
+benchmark. Set `MODEL_IMAGE` to an already loaded image containing the weights
+and a server that accepts multimodal chat completions at
+`http://127.0.0.1:8080/v1/chat/completions` and returns one JSON action as
+message content. Replace `vision` in `DW_VISION_MODEL=vision` with the
+served model ID. Host loopback is not reachable. From `dripworld/`:
 
-Use `up` first so you can attach a **preloaded** model server before the
-simulation starts. Its image must include the weights and serve the model IDs
+```sh
+node cli.ts up --driver vision --seat worker --mode rules \
+  --goal "Ask the Worker to investigate the staff referral"
+project=dripworld-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
+service() { docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1"; }
+docker run -d --pull=never --network "container:$(service postgres)" --name dw-local-model "${MODEL_IMAGE:?set MODEL_IMAGE}"
+# Once the server is ready, use the existing stack, not another fresh browse:
+docker exec -e DW_VISION_MODEL=vision "$(service world)" node /dw/image/run.ts browse
+docker rm -f dw-local-model
+node cli.ts down
+```
+
+### Non-browser `run` with a local model
+
+For `--mode ai`, the server must serve the model IDs
 requested by the Worker and actors on port 8080 (`/v1/chat/completions` and,
 for Anthropic requests, `/v1/messages`). The server must map the `world`
 alias for simulated people and the pinned Worker's provider model IDs to
 local weights. DripWorld does not rewrite those IDs or translate protocols.
-Host loopback is not reachable.
+Use the same `project`, `service` and `MODEL_IMAGE` setup as above.
 
 ```sh
 node cli.ts up --mode ai --days 1 --model-url http://127.0.0.1:8080/v1
-project=dripworld-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
-service() { docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1"; }
 docker run -d --pull=never --network "container:$(service postgres)" --name dw-local-model "${MODEL_IMAGE:?set MODEL_IMAGE}"
 # Once the server is ready:
 docker exec "$(service world)" node /dw/image/run.ts run
@@ -85,6 +170,6 @@ private scenario truth and potentially model transcripts. Never use synthetic
 email addresses or phone numbers externally, or supply production credentials.
 Do not connect live farm or LinkedIn accounts. Discovery uses synthetic sources.
 
-Raw SMTP/IMAP, InboxKit domain orders, Outlook DNS domain checks, browser and
-WorkOS sign-in, and Twilio Voice WebRTC are outside this simulation. Stripe,
+Raw SMTP/IMAP, InboxKit domain orders, Outlook DNS domain checks, WorkOS
+sign-in and Twilio Voice WebRTC are outside this simulation. Stripe,
 Recall, CRMs, job boards, Vertex, Qdrant and GPU recall are unconfigured.

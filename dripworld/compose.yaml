@@ -38,7 +38,10 @@ services:
     image: ${DW_PROJECT}-app
     network_mode: service:postgres
     command: ["web"]
-    env_file: ./run/keys.env
+    env_file:
+      - ./run/keys.env
+      - path: ./run/browser.env
+        required: false
     environment: &app_env
       HOST: 127.0.0.1
       PORT: "3100"
@@ -75,7 +78,14 @@ services:
     image: ${DW_PROJECT}-app
     network_mode: service:postgres
     user: "${DW_UID}:${DW_GID}"
+    init: true
+    shm_size: 256m
     entrypoint: ["sleep", "infinity"]
+    env_file:
+      - path: ./run/browser.env
+        required: false
+    environment:
+      HOME: /tmp
     volumes:
       - ./run:/run/dw
       - ./run/clock:/clock

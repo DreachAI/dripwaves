@@ -1,0 +1,99 @@
+:root {
+  color-scheme: dark;
+  --line: #2c343b;
+  --panel: #161c21;
+  --dim: #a0afb9;
+  --lime: #c1f577;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: 14px/1.45 system-ui, sans-serif;
+  color: #f1f5f6;
+  background: #0d1115;
+  accent-color: var(--lime);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: auto; max-width: 1740px; padding: 0 clamp(12px, 2vw, 36px) 24px }
+header, .bar, .heading, .controls, .stats, .budgets { display: flex; align-items: center; gap: 10px }
+header { height: 72px }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6 }
+.logo { width: 30px; height: 30px; fill: var(--lime); stroke: none }
+h1 { font-size: 20px; letter-spacing: -.8px; margin: 0 }
+.subtitle { border-left: 1px solid var(--line); padding-left: 18px; margin-left: 8px; color: var(--dim) }
+#status, #seat, #frame, #score { margin-left: auto; font: 12px var(--mono) }
+#status, #seat { padding: 7px 11px; border-radius: 6px; background: #232c33; text-transform: capitalize }
+#status::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; background: currentColor }
+#status[data-state="live"], #edge[aria-pressed="true"] { background: #223322; color: var(--lime) }
+#status[data-state="error"] { color: #ffb093; background: #372620 }
+main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 364px); gap: 18px }
+.monitor, aside { overflow: hidden; border-radius: 15px; background: var(--panel); border: 1px solid var(--line) }
+.monitor, aside, .inspector { display: flex; flex-direction: column }
+.bar { min-height: 46px; padding: 0 18px; color: var(--dim); font-size: 13px }
+.bar strong { color: #e1ebf0; font-weight: 550 }
+.resolution { font: 12px var(--mono); border-left: 1px solid #3a464f; padding-left: 12px }
+.stage {
+  flex: 1; display: grid; place-items: center;
+  background: radial-gradient(#ffffff12 1px, transparent 1px) center/16px 16px, #090d11;
+  border-block: 1px solid var(--line);
+}
+.screen { position: relative; width: min(100%, 1280px, max(640px, (100dvh - 244px) * 1.6)); aspect-ratio: 8/5; overflow: hidden }
+#image, #overlay, #notice { position: absolute; inset: 0; width: 100%; height: 100% }
+#notice { display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; color: var(--dim); padding: 15px }
+#notice svg { width: 40px; height: 40px; stroke: var(--lime); margin-bottom: 10px }
+#notice strong { font-size: 17px; font-weight: 550; color: #f2f5f7 }
+#pointer, #ring { position: absolute; pointer-events: none }
+#pointer { width: 22px; height: 28px; transform: translate(-2px,-2px); fill: #141819; stroke: white; filter: drop-shadow(0 1px 2px #0008) }
+#pointer.down { fill: var(--lime); stroke: #111 }
+#ring { width: 42px; height: 42px; border-radius: 50%; background: #afff5b52; border: 3px solid var(--lime); box-shadow: 0 0 0 1px #26362099 }
+fieldset { margin: 0; padding: 12px 18px 16px; min-width: 0; border: 0 }
+.timeline { position: relative; height: 36px }
+#marks, #seek { position: absolute; width: 100%; margin: 0 }
+#seek { top: 10px; height: 18px; cursor: pointer }
+.controls { font: 13px var(--mono); color: var(--dim); gap: 8px }
+button, select {
+  background: #222c33; color: inherit; border: 1px solid #38434c; border-radius: 7px;
+  height: 34px; font: 600 13px system-ui; cursor: pointer; padding: 0 12px;
+}
+button:enabled:hover, select:enabled:hover { background: #34434c }
+:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px }
+:disabled:not(fieldset) { opacity: .45; cursor: default }
+#play { background: var(--lime); color: #131d16; border: none; display: grid; place-content: center; width: 38px; margin-right: 6px }
+#play:enabled:hover { background: #deffaf }
+#play svg { fill: currentColor; stroke: none }
+#time { color: white }
+#speed { margin-left: auto; padding: 0 5px }
+#edge { color: #eef5f8 }
+aside section { padding: 20px }
+aside section + section { border-top: 1px solid var(--line) }
+h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 1.4px; color: #cbdae1 }
+#seat { color: #a5dfff; background: #1e3241 }
+#goal { overflow-wrap: anywhere; max-height: 9em; overflow: auto; font-size: 15px; line-height: 1.5; margin: 14px 0 20px }
+.budgets span, .stats span { flex: 1; color: var(--dim); font-size: 12px }
+.budgets strong, .stats strong { display: block; color: #eff5f8; font: 14px var(--mono); margin-top: 5px; text-transform: capitalize }
+#score, #agreed { color: var(--lime) }
+.stats { margin-top: 14px }
+.stats strong { font-size: 24px; margin-bottom: 4px }
+.inspector { flex: 1; min-height: 220px; padding-bottom: 0 }
+.heading button { padding: 0; width: 30px; height: 28px; font: 20px/1 var(--mono) }
+#prev { margin-left: auto }
+#detail { margin: 12px 0; font: 12px/1.7 var(--mono); color: #bbced9; white-space: pre-line }
+#events { position: relative; contain: size; overflow: auto; flex: 1 1 0; margin: 0 -20px; border-top: 1px solid var(--line); scrollbar-width: thin }
+#events button { display: flex; align-items: center; width: 100%; gap: 14px; border: none; border-radius: 0; background: none; padding: 0 20px; height: 36px; text-transform: capitalize }
+#events button:hover { background: #223039 }
+#events button[aria-current] { background: #273629; color: var(--lime); box-shadow: inset 3px 0 var(--lime) }
+#events span { font: 12px var(--mono); color: var(--dim) }
+#events span:last-child { margin-left: auto }
+@media (max-width: 980px) {
+  main { grid-template-columns: 100% }
+  aside { display: grid; grid-template-columns: 1fr 1fr }
+  .inspector { grid-area: 1/2/3/3; border: none; border-left: 1px solid var(--line); min-height: 320px }
+}
+@media (max-width: 620px) {
+  header { height: 60px }
+  .subtitle, .resolution { display: none }
+  aside { display: flex }
+  .inspector { border: none; border-top: 1px solid var(--line) }
+  fieldset { padding: 6px 10px 12px }
+  .controls { font-size: 11px; gap: 4px; flex-wrap: wrap }
+  #edge { padding: 0 8px }
+  #notice svg { display: none }
+}

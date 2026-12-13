@@ -1,21 +1,47 @@
 // This entrypoint runs only in the isolated world container, never on the host.
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { RunConfig, SandboxKeys, Scenario, StressOptions, StressReport, World } from "../contract.ts";
+import type { Routes, RunConfig, SandboxKeys, Scenario, StressOptions, World, WorldPorts } from "../contract.ts";
+import type { Browse, Stats } from "../browser/contract.ts";
 import { validateKeys } from "../boot/keys.ts";
+import { routes, startGateway } from "../world/gateway.ts";
+import { model } from "../world/providers/model.ts";
 
 export function stressScenario(scenario: Scenario, chaos: number): Scenario {
   return { ...scenario, chaos: { ...scenario.chaos, duplicate: chaos, reorder: chaos,
     ambiguousCreate: chaos, hook503: chaos, rate429: chaos } };
 }
 
-// With no teammates registered, the world processes events without jumping time.
-// Stop it when the driver ends; waiting for its 90-day horizon would hang stress.
+// Even if a human hires a Worker through the UI, it cannot take a model turn.
+export function humanRoutes(): Routes {
+  const table = { ...routes };
+  for (const host in table) {
+    if (table[host] === model) table[host] = async () => Response.json({ error: "human_seat" }, { status: 403 });
+  }
+  return table;
+}
+
+// Count events, including repeated touches, only after the world recorded them.
+export function liveStats(ports: WorldPorts): () => Stats {
+  const ledger = ports.ledger;
+  const counts = { posted: 0, touches: 0, agreed: 0 };
+  ports.ledger = (entry) => {
+    ledger(entry);
+    if (entry.kind === "agreed") counts.agreed++;
+    if (entry.kind === "referral") {
+      if (entry.data.phase === "posted") counts.posted++;
+      if (entry.data.phase === "touch") counts.touches++;
+    }
+  };
+  return () => ({ ...counts });
+}
+
+// Without stage handlers the world follows real time. Stop it when the driver ends.
 // If the world fails first, the driver is cancelled and has fully settled before the world is stopped.
-export async function stressWorld(world: World, drive: (quit: AbortSignal) => Promise<StressReport>): Promise<StressReport> {
+export async function stressWorld<T>(world: World, drive: (quit: AbortSignal) => Promise<T>, mode = "stress"): Promise<T> {
   const quit = new AbortController();
-  const running = world.run().then(() => { throw new Error("world stopped during stress"); });
+  const running = world.run().then(() => { throw new Error(`world stopped during ${mode}`); });
   const driving = drive(quit.signal);
   try {
     return await Promise.race([driving, running]);
@@ -35,36 +61,48 @@ async function main(): Promise<void> {
   const { generate, seedDripdata } = await import("../scenario/generate.ts");
   const { seed } = await import("../boot/seed.ts");
   const { createWorld } = await import("../world/main.ts");
-  const { routes, startGateway } = await import("../world/gateway.ts");
   const options = process.argv[2] === "stress" ? JSON.parse(process.argv[3]) as StressOptions : undefined;
+  const browse = process.argv[2] === "browse" ? JSON.parse(await readFile("/run/dw/browse.json", "utf8")) as Browse : undefined;
   const generated = generate(config.seed, config.epoch, config.days);
   const scenario = options ? stressScenario(generated, options.chaos) : generated;
   await writeFile("/run/dw/scenario.json", JSON.stringify(scenario, null, 2) + "\n");
   await seedDripdata(config, scenario);
   const world = await createWorld(config, scenario, keys);
-  const gateway = await startGateway(config, keys, world.ports, routes);
+  const gateway = await startGateway(config, keys, world.ports, browse?.seat === "human" ? humanRoutes() : routes);
   world.attachGateway(gateway);
-  let stopped = false;
+  let driverOwnsStop = false;
   try {
     await seed(config, scenario, keys);
     if (options) {
       const { stress } = await import("../stress/dialer.ts");
+      driverOwnsStop = true;
       const report = await stressWorld(world, (quit) => stress(config, options, quit));
-      stopped = true;
       await writeFile("/run/dw/stress.json", JSON.stringify(report, null, 2) + "\n");
+      return;
+    }
+    if (browse) {
+      const { browserStaff } = await import("../world/teammates.ts");
+      const { drive } = await import("../browser/loop.ts");
+      const stats = liveStats(world.ports);
+      const lines = await browserStaff(config, scenario, keys, world.ports, browse.seat);
+      driverOwnsStop = true;
+      await stressWorld(world, (quit) => drive(config, world.ports, lines, browse, stats, quit), "browse");
     } else {
       const { startTeammates } = await import("../world/teammates.ts");
       await startTeammates(config, scenario, keys, world.ports);
       await world.run();
-      await world.stop();
-      stopped = true;
-      const { score } = await import("../score/score.ts");
-      const scoreConfig = { ...config, databaseUrl: "postgres://dw_score@127.0.0.1:3102/postgres" };
-      await writeFile("/run/dw/score.json", JSON.stringify(await score(scoreConfig), null, 2) + "\n");
     }
   } finally {
-    if (!stopped) await world.stop();
+    if (!driverOwnsStop) await world.stop();
     await gateway.close();
+  }
+  // score writes the private report itself; publish only its total to the viewer.
+  const { score } = await import("../score/score.ts");
+  const { total } = await score({ ...config, databaseUrl: "postgres://dw_score@127.0.0.1:3102/postgres" });
+  if (browse) {
+    const path = resolve(config.runDir, "watch/score.json");
+    await writeFile(`${path}.tmp`, JSON.stringify({ total }) + "\n");
+    await rename(`${path}.tmp`, path);
   }
 }
 

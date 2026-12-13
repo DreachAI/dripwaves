@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DripWorld · Browser monitor</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M2 3h12a13 13 0 1 1 0 26H2l5-7h7a6 6 0 1 0 0-12H7zM3 13h13l-4 6H0z"/>
+    </svg>
+    <h1>DripWorld</h1><span class="subtitle">Browser monitor</span>
+    <span id="status" role="status">Connecting</span>
+  </header>
+  <main>
+    <section class="monitor" aria-label="Browser recording">
+      <div class="bar">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 7h16"/></svg>
+        <strong id="tab">Viewport</strong>
+        <span class="resolution">1280 × 800</span>
+        <span id="frame">Frame —</span>
+      </div>
+      <div class="stage">
+        <div class="screen">
+          <img id="image" alt="Recorded browser viewport" hidden>
+          <div id="overlay" hidden>
+            <div id="ring" hidden></div>
+            <svg id="pointer" viewBox="0 0 24 30" aria-hidden="true">
+              <path d="M2 2 22 16 13 17 18 27 13 29 8 19 2 25Z"/>
+            </svg>
+          </div>
+          <div id="notice" role="status">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M4 16V5h11M33 5h11v11M44 32v11H33M15 43H4V32M5 24h12l5-9 5 18 5-9h11"/>
+            </svg>
+            <strong id="message">Connecting to the recording…</strong>
+            <span id="hint"></span>
+          </div>
+        </div>
+      </div>
+      <fieldset id="transport" disabled>
+        <div class="timeline">
+          <canvas id="marks" height="12" aria-hidden="true"></canvas>
+          <input id="seek" aria-label="Recording position" type="range" min="0" max="0" value="0">
+        </div>
+        <div class="controls">
+          <button id="play" aria-label="Play">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path id="symbol" d="M5 3v14l12-7z"/></svg>
+          </button>
+          <span id="time">00:00</span><span class="divider">/</span><span id="duration">00:00</span>
+          <select id="speed" aria-label="Playback speed">
+            <option value=".25">0.25×</option><option value=".5">0.5×</option>
+            <option selected value="1">1×</option><option value="2">2×</option>
+            <option value="4">4×</option><option value="8">8×</option>
+          </select>
+          <button id="edge">Live</button>
+        </div>
+      </fieldset>
+    </section>
+    <aside>
+      <section class="brief">
+        <div class="heading"><h2>Objective</h2><span id="seat">Seat —</span></div>
+        <p id="goal">No objective received yet.</p>
+        <div class="budgets">
+          <span>Driver<strong id="driver">—</strong></span>
+          <span>Steps<strong id="steps">—</strong></span>
+          <span>Time cap<strong id="cap">—</strong></span>
+        </div>
+      </section>
+      <section>
+        <div class="heading"><h2>Outcomes</h2><span id="score">Final score —</span></div>
+        <div class="stats">
+          <span><strong id="posted">—</strong>Posted</span>
+          <span><strong id="touches">—</strong>Touches</span>
+          <span><strong id="agreed">—</strong>Agreed</span>
+        </div>
+      </section>
+      <section class="inspector">
+        <div class="heading">
+          <h2>Event inspector</h2>
+          <button id="prev" aria-label="Previous event" disabled>‹</button>
+          <button id="next" aria-label="Next event" disabled>›</button>
+        </div>
+        <div id="detail">No events yet</div>
+        <div id="events" aria-label="Recorded actions"></div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

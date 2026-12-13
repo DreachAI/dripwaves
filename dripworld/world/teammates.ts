@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Company, IsoMoment, Referral, StageEvent, StartTeammates, Teammate } from "../contract.ts";
+import type { Browse } from "../browser/contract.ts";
+import type { Company, IsoMoment, Referral, RunConfig, SandboxKeys, Scenario, StageEvent, StartTeammates, Teammate, WorldPorts } from "../contract.ts";
 import { repHangup, repJoin } from "./providers/twilio.ts";
 
 // Three world-played members direct the Drip Worker over /mcp, each with their own key. They ask for BD and
@@ -95,15 +96,26 @@ function door(publicUrl: string, key: string) {
   };
 }
 
-export const startTeammates: StartTeammates = async (config, scenario, keys, world) => {
-  const { epoch, days } = scenario;
-  const start = Date.parse(epoch);
+export function referralLine(ref: Referral, teammates: readonly Teammate[]): string {
+  const to = teammates.find((member) => member.id === ref.to);
+  const hint = Object.entries(ref.hint)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `${name}: ${value}`)
+    .join("; ");
+  return `${to?.name ?? "Recruiter"}, ${ref.stated} ${ref.kind} referral: ${ref.says}${hint ? ` (${hint})` : ""}`
+    .replace(/\s+/g, " ");
+}
+
+function ledgerPosted(world: WorldPorts, ref: Referral) {
+  world.ledger({ kind: "referral", data: { phase: "posted", referralId: ref.id, address: ref.hint.email ?? ref.hint.phone ?? null } });
+}
+
+// Verify every seeded row through /mcp and hire the Worker once when none exists.
+async function connect(config: RunConfig, scenario: Scenario, keys: SandboxKeys, world: WorldPorts) {
   const members: Member[] = scenario.agency.teammates.map((teammate, n) => ({ teammate, key: keys.teammateKeys[n] ?? "" }));
   const [owner, recruiter, staff] = members as [Member, Member, Member];
   const doors = new Map(members.map((member) => [member, door(config.publicUrl, member.key)]));
   let workspace = "";
-  let worker = "";
-  let repAccount = ""; // the staff member's account: the dialer names a round's rep by it
 
   // A uuid v7 at the world's now with bits from the label: replayable, and accepted by a clock-checked press id.
   const mint = (label: string) => {
@@ -124,44 +136,48 @@ export const startTeammates: StartTeammates = async (config, scenario, keys, wor
     }
     return told;
   };
-  const ask = (member: Member, body: string, label: string, scope: "dm" | "team" = "dm") =>
-    call(member, "act", "harness.post", { id: mint(label), body, agentId: worker, scope });
 
   // Seeded rows, read back through the door: the workspace and key of each member, the users, the mailbox grants.
   const unseen = (what: string): never => {
     throw new Error(`seeded ${what} is not visible through the door`);
   };
-  const seeded = async () => {
-    const found = new Set<string>();
-    for (const member of members) {
-      const listed = planOf((await doors.get(member)!("search", {})).body).workspaces ?? [];
-      const mine = listed.filter((one: { name: string }) => one.name === scenario.agency.name);
-      if (mine.length !== 1) unseen(`key of ${member.teammate.role}`);
-      found.add(mine[0].id);
-    }
-    if (found.size !== 1) unseen("workspace");
-    workspace = [...found][0]!;
-    const users = await call(owner, "read", "platform.members", { kind: "user", page: { take: 50 } });
-    const seen = JSON.stringify(users.body).toLowerCase();
-    for (const { teammate } of members) if (!users.ok || !seen.includes(teammate.email.toLowerCase())) unseen(`member ${teammate.role}`);
-    repAccount = accountOf(users.body, staff.teammate.email) ?? unseen("account of staff");
-    for (const member of members) {
-      const boxes = await call(member, "read", "messaging.senders", { mine: true });
-      if (!boxes.ok || !JSON.stringify(boxes.body).toLowerCase().includes(member.teammate.email.toLowerCase()))
-        unseen(`mailbox of ${member.teammate.role}`);
-    }
-  };
-  const hired = async () => {
-    const chats = planOf((await call(owner, "read", "harness.chats", {})).body);
-    worker = chats.defaultWorkerId ?? chats.team?.[0]?.id ?? chats.agents?.[0]?.id ?? "";
-    if (worker !== "") return;
+  const found = new Set<string>();
+  for (const member of members) {
+    const listed = planOf((await doors.get(member)!("search", {})).body).workspaces ?? [];
+    const mine = listed.filter((one: { name: string }) => one.name === scenario.agency.name);
+    if (mine.length !== 1) unseen(`key of ${member.teammate.role}`);
+    found.add(mine[0].id);
+  }
+  if (found.size !== 1) unseen("workspace");
+  workspace = [...found][0]!;
+  const users = await call(owner, "read", "platform.members", { kind: "user", page: { take: 50 } });
+  const seen = JSON.stringify(users.body).toLowerCase();
+  for (const { teammate } of members) if (!users.ok || !seen.includes(teammate.email.toLowerCase())) unseen(`member ${teammate.role}`);
+  const repAccount = accountOf(users.body, staff.teammate.email) ?? unseen("account of staff");
+  for (const member of members) {
+    const boxes = await call(member, "read", "messaging.senders", { mine: true });
+    if (!boxes.ok || !JSON.stringify(boxes.body).toLowerCase().includes(member.teammate.email.toLowerCase()))
+      unseen(`mailbox of ${member.teammate.role}`);
+  }
+
+  const chats = planOf((await call(owner, "read", "harness.chats", {})).body);
+  let worker: string = chats.defaultWorkerId ?? chats.team?.[0]?.id ?? chats.agents?.[0]?.id ?? "";
+  if (worker === "") {
     const id = mint("worker");
     const made = await call(owner, "act", "platform.agent", { id, name: "Drip", title: "Assistant", status: "active" });
     if (!made.ok) throw new Error(`no Worker to direct: ${made.reason}`);
     worker = id;
-  };
-  await seeded();
-  await hired();
+  }
+
+  return { members, owner, recruiter, staff, workspace, worker, repAccount, mint, call };
+}
+
+export const startTeammates: StartTeammates = async (config, scenario, keys, world) => {
+  const { epoch, days } = scenario;
+  const start = Date.parse(epoch);
+  const { members, owner, recruiter, staff, workspace, worker, repAccount, mint, call } = await connect(config, scenario, keys, world);
+  const ask = (member: Member, body: string, label: string, scope: "dm" | "team" = "dm") =>
+    call(member, "act", "harness.post", { id: mint(label), body, agentId: worker, scope });
 
   // Drip emits no stage events, so the world reads for them: the owner lists open jobs and active clients and an
   // event is raised the first time an id appears. Whatever exists at startup is a baseline, not a transition.
@@ -267,17 +283,10 @@ export const startTeammates: StartTeammates = async (config, scenario, keys, wor
 
   // Referrals first, so a stage event releases them before the follow-up it also triggers.
   const bySender = new Map(members.map((member) => [member.teammate.id, member]));
-  const line = (ref: Referral): string => {
-    const to = bySender.get(ref.to);
-    const hint = Object.entries(ref.hint).map(([name, value]) => `${name}: ${value}`).join("; ");
-    return `${to?.teammate.name ?? "Recruiter"}, ${ref.stated} ${ref.kind} referral: ${ref.says}${hint ? ` (${hint})` : ""}`
-      .replace(/\s+/g, " ");
-  };
   const post = async (ref: Referral) => {
     const from = bySender.get(ref.from)!;
-    const told = await ask(from, line(ref), `referral:${ref.id}`, "team");
-    if (told.ok)
-      world.ledger({ kind: "referral", data: { phase: "posted", referralId: ref.id, address: ref.hint.email ?? ref.hint.phone ?? null } });
+    const told = await ask(from, referralLine(ref, scenario.agency.teammates), `referral:${ref.id}`, "team");
+    if (told.ok) ledgerPosted(world, ref);
   };
   for (const ref of scenario.referrals) {
     if (!bySender.has(ref.from) || !bySender.has(ref.to)) throw new Error(`referral ${ref.id} names an unknown teammate`);
@@ -309,3 +318,54 @@ export const startTeammates: StartTeammates = async (config, scenario, keys, wor
   for (const member of members) chain(member);
   watchStages();
 };
+
+// Browser-seat staff feed: exposes public referral lines without MCP asks, approval sweeps, dialer
+// rounds or stage listeners (no onStage, so the world follows real time and never jumps the clock).
+// Releases at most one day-one staff->recruiter referral immediately for short real-time demos,
+// marking accelerated releases in the ledger, and schedules later timed referrals at their real time.
+export async function browserStaff(
+  config: RunConfig,
+  scenario: Scenario,
+  keys: SandboxKeys,
+  world: WorldPorts,
+  seat: Browse["seat"],
+): Promise<string[]> {
+  const byId = new Map(scenario.agency.teammates.map((member) => [member.id, member]));
+  for (const ref of scenario.referrals) {
+    if (!byId.has(ref.from) || !byId.has(ref.to)) throw new Error(`referral ${ref.id} names an unknown teammate`);
+  }
+  if (seat === "worker") await connect(config, scenario, keys, world);
+
+  const lines: string[] = [];
+  const dayOneEnd = Date.parse(scenario.epoch) + DAY;
+  let immediate: Referral | undefined;
+  let immediateAt = Infinity;
+  for (const ref of scenario.referrals) {
+    if (typeof ref.at !== "string") continue;
+    if (byId.get(ref.from)?.role !== "staff" || byId.get(ref.to)?.role !== "recruiter") continue;
+    const at = Date.parse(ref.at);
+    if (at < dayOneEnd && at < immediateAt) {
+      immediate = ref;
+      immediateAt = at;
+    }
+  }
+
+  const release = (ref: Referral, accelerated = false) => {
+    lines.push(referralLine(ref, scenario.agency.teammates));
+    ledgerPosted(world, ref);
+    if (accelerated && typeof ref.at === "string") {
+      world.ledger({ kind: "provider", data: { provider: "browser_staff", op: "referral.accelerated", referralId: ref.id, scheduledAt: ref.at } });
+    }
+  };
+
+  for (const ref of scenario.referrals) {
+    world.ledger({ kind: "referral", data: { phase: "generated", referral: ref } });
+    if (ref === immediate) continue;
+    if (typeof ref.at === "string") {
+      world.schedule(iso(Math.max(Date.parse(ref.at), world.now().getTime())), () => release(ref));
+    }
+  }
+  if (immediate) release(immediate, immediateAt > world.now().getTime());
+
+  return lines;
+}

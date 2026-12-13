@@ -134,7 +134,28 @@ export async function open(config: RunConfig, world: WorldPorts,
       }
       for (const page of context.pages()) if (visible(page)) safe.set(page, page.url());
       return {
-        act: input.act,
+        async act(action) {
+          const page = input.active();
+          const followsLink = action.op === "click" || action.op === "doubleClick" ||
+            (action.op === "key" && action.key === "Enter");
+          if (!followsLink || !page.url().startsWith("https:")) return input.act(action);
+          // Raw mouse/keyboard input doesn't wait for a public link or search
+          // form to navigate. Capturing mid-commit can stall Chromium for 30s.
+          const loaded = Promise.withResolvers<void>();
+          const finish = () => loaded.resolve();
+          page.once("domcontentloaded", finish);
+          page.once("close", finish);
+          let timer: NodeJS.Timeout | undefined;
+          try {
+            await input.act(action);
+            timer = setTimeout(finish, 300);
+            await loaded.promise;
+          } finally {
+            clearTimeout(timer);
+            page.off("domcontentloaded", finish);
+            page.off("close", finish);
+          }
+        },
         async capture() {
           for (;;) {
             const page = input.active();

@@ -105,6 +105,7 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
           const [external] = await Promise.allSettled([
             fetch('https://egress.invalid/', {mode:'no-cors'}),
             press('people.add'), press('platform.key'), press('integrations.connect'), press('messaging.connect'),
+            press('ats.submit', '$$hoist_0'), press('platform.key', '$$hoist_0'),
             ...['saveSetting','saveDarkMode','changeView','createView','inviteTeamMembers','buySeats','connectProvider',
                 'connectZoho','connectPassword','connectPasswordRows','setSeatCap','saveTaskLabels'].map(action => press({},action)),
             fetch('${leads}.rsc?new=1', {
@@ -152,7 +153,7 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
   await restored.promise;
   await session.act({ op: "tab", index: 1 });
   assert.equal((await session.capture()).tab, 1);
-  assert.deepEqual(writes, [JSON.stringify([id, "people.add", {}])]);
+  assert.deepEqual(writes.sort(), ["ats.submit", "people.add"].map(op => JSON.stringify([id, op, {}])));
   assert.deepEqual(reached.sort(), [...reads.map(path => `GET ${path}`), `POST ${leads}.rsc?new=1`].sort());
   assert.deepEqual(leaked, []);
   assert.equal(connections, 0);

@@ -28,7 +28,7 @@ function allowedPost(req: Request, path: string) {
   if (req.method() !== "POST" || req.isNavigationRequest()) return false;
   if (chat.test(path)) return headers["content-type"]?.startsWith("multipart/form-data;");
   // React Router posts writes to location.href, not the .rsc URL used for reads.
-  const action = /^[0-9a-f]+#(\w+)$/.exec(headers["rsc-action-id"] ?? "")?.[1];
+  const action = /^[0-9a-f]+#(\w+|\$\$hoist_\d+)$/.exec(headers["rsc-action-id"] ?? "")?.[1];
   if (!screen.test(path.replace(/_?\.rsc$/, "")) || !action || sensitive.has(action) ||
       !(headers["x-dreach-press"] || headers["x-dreach-read"] === "1")) return false;
   if (!headers["content-type"]?.startsWith("text/plain")) return false;

@@ -64,6 +64,14 @@ export function browseOf(options: Record<string, string>): Browse {
   return { seat, driver, goal, steps: integer(options.steps, 40, "steps"), seconds };
 }
 
+export type Workspace = "cold" | "agency";
+
+export function workspaceOf(options: Record<string, string>): Workspace {
+  const workspace = options.workspace ?? "cold";
+  if (workspace !== "cold" && workspace !== "agency") throw new Error("invalid workspace");
+  return workspace;
+}
+
 export function deskOf(options: Record<string, string>) {
   const leads = integer(options.leads, 1, "leads");
   if (leads > 5) throw new Error("invalid leads");
@@ -98,21 +106,29 @@ export function offsetAt(epoch: number, now: number): string {
   return `${seconds >= 0 ? "+" : ""}${seconds.toFixed(3)}s\n`;
 }
 
-export async function browserFiles(dir: string, config: RunConfig, browse?: Browse): Promise<void> {
+export async function browserFiles(dir: string, config: RunConfig, browse?: Browse, workspace: Workspace = "cold"): Promise<void> {
   function publish(name: string, content: string) {
     const path = resolve(dir, name);
     writeFileSync(`${path}.tmp`, content, { mode: 0o600, flag: "wx" });
     renameSync(`${path}.tmp`, path);
   }
+  rmSync(resolve(dir, "agency.json"), { force: true });
   if (!browse) return publish("browser.env", "");
   const { generate } = await import("./scenario/generate.ts");
   const [, recruiter] = generate(config.seed, config.epoch, config.days).agency.teammates;
   const ticket = randomBytes(32).toString("hex");
   publish("browser.env", `DW_BROWSER_TICKET=${ticket}\nDW_BROWSER_EMAIL=${recruiter.email}\n`);
   publish("browse.json", JSON.stringify(browse) + "\n");
+  if (workspace === "agency") publish("agency.json", JSON.stringify({ workspace }) + "\n");
 }
 
-async function up(options: Record<string, string>, stress: boolean, browse?: Browse, desk?: ReturnType<typeof deskOf>): Promise<void> {
+async function up(
+  options: Record<string, string>,
+  stress: boolean,
+  browse?: Browse,
+  desk?: ReturnType<typeof deskOf>,
+  workspace: Workspace = "cold",
+): Promise<void> {
   const config = configOf(options, stress, !!browse);
   const keys = mintKeys();
   validateKeys(keys, childEnv);
@@ -141,7 +157,7 @@ async function up(options: Record<string, string>, stress: boolean, browse?: Bro
     const { prepare } = await import("./browser/login.ts");
     await prepare(resolve(run, "source"));
   }
-  await browserFiles(run, config, browse);
+  await browserFiles(run, config, browse, workspace);
   command("docker", ["build", "-f", resolve(run, "source/infra/azure/Dockerfile"), "-t", `${project}-base`, resolve(run, "source")]);
   const baseId = command("docker", ["image", "inspect", "--format", "{{.Id}}", `${project}-base`], true);
   command("docker", ["build", "--pull=false", "-f", "image/Dockerfile", "--build-arg", `BASE_IMAGE=${project}-base`,
@@ -179,7 +195,7 @@ export async function main(args: string[]): Promise<void> {
   const desk = action === "desk" || (action === "up" && (options.leads !== undefined || options.model !== undefined));
   const allowed = desk ? ["source", "seed", "leads", "model"] :
     ["source", "seed", "epoch", "days", "mode", "model-url", ...(stress ? ["reps", "lines", "calls", "chaos"] : []),
-    ...(browser ? ["driver", "seat", "goal", "steps", "seconds"] : [])];
+    ...(browser ? ["driver", "seat", "goal", "steps", "seconds", "workspace"] : [])];
   for (const name of Object.keys(options)) if (!allowed.includes(name)) throw new Error(`unknown option: ${name}`);
   let stressOptions: StressOptions | undefined;
   if (stress) {
@@ -188,7 +204,8 @@ export async function main(args: string[]): Promise<void> {
     stressOptions = { reps: integer(options.reps, 3, "reps"), lines: integer(options.lines, 5, "lines"),
       calls: integer(options.calls, 2000, "calls"), chaos };
   }
-  await up(options, stress, browser ? browseOf(options) : undefined, desk ? deskOf(options) : undefined);
+  await up(options, stress, browser ? browseOf(options) : undefined, desk ? deskOf(options) : undefined,
+    browser ? workspaceOf(options) : "cold");
   if (action !== "up") {
     const keys = JSON.parse(readFileSync(resolve(run, "keys.json"), "utf8")) as SandboxKeys;
     validateKeys(keys, childEnv);

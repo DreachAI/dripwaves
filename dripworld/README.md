@@ -51,6 +51,13 @@ the original checkout.
 - **Budget:** by default, 40 decisions and 900 wall-clock seconds, including
   time spent deciding. Browser time advances in real time from near now with
   a one-day horizon. Keep the seed, goal, horizon and budgets fixed across seats.
+- **Workspace:** `cold` (default) starts with an empty CRM and scores the run
+  into `run/score.json` (publishing only the total to `run/watch/score.json`).
+  Opt into a populated agency workspace with `browse --workspace agency` or
+  `up --driver manual --workspace agency`. The default goal, login and browser
+  driver are unchanged; instead of a benchmark score, agency runs write a
+  private before/after report to `run/agency-outcome.json` and do not publish
+  `run/watch/score.json`.
 
 ### Manual exchange
 
@@ -133,8 +140,8 @@ node cli.ts down
 stack and then invoke the world. Stop an existing stack before starting
 another. `down` removes the Compose stack but leaves `run/`; the next start
 replaces that directory. Run output may include `scenario.json`, `truth.jsonl`,
-`score.json` or `stress.json`; their presence or contents do not by themselves
-prove acceptance.
+`score.json`, `agency-outcome.json` or `stress.json`; their presence or contents
+do not by themselves prove acceptance.
 
 For `run`, start with `--days 1`. The default 90-day run can take hours: the clock
 preserves Drip's two-minute mailbox polls so it won't skip incoming replies.

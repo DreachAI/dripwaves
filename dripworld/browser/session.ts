@@ -9,12 +9,13 @@ import { login } from "./login.ts";
 
 const id = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 // The customer-facing Leads board is /agents. /internal/leads is the staff Lead store.
-const screen = new RegExp(`^/${id}(?:/(?:home|alerts|calendar|candidates|contacts|context|inbox|tasks|chats/pane|calls(?:/recordings)?|(?:agents|companies|jobs|placements)(?:/${id})?|people/${id}))?/?$`);
-const feed = new RegExp(`^/${id}/(?:chats/live|(?:candidates|contacts|companies|inbox|jobs|placements|tasks|timeline|calls(?:/recordings)?)/rows|inbox/thread|jobs/${id}/(?:rows|tasks|drafts)|agents/${id}/(?:leads|sent)|companies/${id}/(?:contacts|jobs|placements)|people/${id}/(?:photo|references))$`);
+const screen = new RegExp(`^/(${id})(?:/(?:home|alerts|calendar|candidates|contacts|context|hours|inbox|tasks|chats/pane|calls(?:/recordings)?|placements/roster|reports/(?:ats|\\1)|(?:agents|companies|jobs|placements)(?:/${id})?|people/${id}))?/?$`);
+// Own-workspace reports render inline. /reports/rows lists workspaces for staff.
+const feed = new RegExp(`^/${id}/(?:chats/live|(?:candidates|contacts|companies|inbox|jobs|placements|reports/ats|tasks|timeline|calls(?:/recordings)?)/rows|inbox/thread|jobs/${id}/(?:rows|tasks|drafts)|agents/${id}/(?:leads|sent)|companies/${id}/(?:contacts|jobs|placements)|people/${id}/(?:photo|references))$`);
 const chat = new RegExp(`^/${id}/chats$`);
 const asset = /^\/(?:(?:assets|fonts|logos)\/[\w./-]+|dreach-drop\.svg|dialer-(?:pickup|ringback)\.wav)$/;
 const sensitive = new Set([
-  "saveSetting", "saveDarkMode", "createView", "changeView", "setPersonField", "saveTaskLabels",
+  "saveSetting", "saveDarkMode",
   "inviteTeamMembers", "buySeats", "connectProvider", "connectZoho", "connectPassword", "connectPasswordRows",
   "setSeatCap", "saveLeadEdit", "removeLeadModel", "saveNotetaker", "saveBookingOffers", "leave",
 ]);
@@ -29,11 +30,16 @@ function allowedPost(req: Request, path: string) {
   if (chat.test(path)) return headers["content-type"]?.startsWith("multipart/form-data;");
   // React Router posts writes to location.href, not the .rsc URL used for reads.
   const action = /^[0-9a-f]+#(\w+|\$\$hoist_\d+)$/.exec(headers["rsc-action-id"] ?? "")?.[1];
-  if (!screen.test(path.replace(/_?\.rsc$/, "")) || !action || sensitive.has(action) ||
+  const workspace = screen.exec(path.replace(/_?\.rsc$/, ""))?.[1];
+  if (!workspace || !action || sensitive.has(action) ||
       !(headers["x-dreach-press"] || headers["x-dreach-read"] === "1")) return false;
   if (!headers["content-type"]?.startsWith("text/plain")) return false;
   const args: unknown = JSON.parse(req.postData() ?? "");
-  return Array.isArray(args) && !/"(?:platform\.(?:key|privacy|buy_seats|invite|set)|(?:integrations|messaging)\.(?:connect|disconnect|connect_offer)|dialer\.(?:connect|buy_number)|farm\.\w+)"/.test(JSON.stringify(args));
+  if (!Array.isArray(args)) return false;
+  // These adapters fix their own setting except changeView, which takes its key from the bound view.
+  if (["createView", "changeView", "setPersonField", "saveTaskLabels"].includes(action) && args[0] !== workspace) return false;
+  if (action === "changeView" && !["account.views", "workspace.views"].includes(args[1]?.key)) return false;
+  return !/"(?:platform\.(?:key|privacy|buy_seats|invite|set)|(?:integrations|messaging)\.(?:connect|disconnect|connect_offer)|dialer\.(?:connect|buy_number)|farm\.\w+)"/.test(JSON.stringify(args));
 }
 
 // Chromium follows redirects without calling Playwright's route handler again.

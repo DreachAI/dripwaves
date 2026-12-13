@@ -33,7 +33,7 @@ export interface SeedRows {
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 // A uuid v7 stamped at the epoch, its other bits from the label: the same seed gives the same ids.
-function uuid(seed: number, epoch: string, label: string): string {
+export function uuid(seed: number, epoch: string, label: string): string {
   const bytes = createHash("sha256").update(`dripworld:${seed}:${label}`).digest().subarray(0, 16);
   bytes.writeUIntBE(Date.parse(epoch), 0, 6);
   bytes.writeUInt8((bytes.readUInt8(6) & 0x0f) | 0x70, 6);

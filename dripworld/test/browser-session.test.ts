@@ -16,8 +16,21 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
   const home = `/${id}/home`;
   const leads = `/${id}/agents`;
   const agent = `${leads}/${randomUUID()}`;
+  const other = randomUUID();
   const reads = [`${leads}.rsc`, `${agent}.rsc?tab=leads`, `${agent}/leads?q=acme`, `${agent}/sent`,
+    `/${id}/hours`, `/${id}/placements/roster.rsc?day=2026-12-01`, `/${id}/reports/ats.rsc`,
+    `/${id}/reports/ats/rows?before=1`, `/${id}/reports/${id}.rsc`,
     `/${id}/calls/recordings/rows`];
+  const presses = [
+    ["act", [id, "people.add", {}]], ["$$hoist_0", [id, "ats.submit", {}]],
+    ["pitch", [id, randomUUID()]], ["startOptions", [id, "campaign", []]],
+    ["createView", [id, { path: "candidates" }, { action: "create", name: "Bench", visibility: "private" }]],
+    ["changeView", [id, { key: "account.views" }, { action: "save" }]],
+    ["changeView", [id, { key: "workspace.views" }, { action: "save" }]],
+    ["saveTaskLabels", [id, randomUUID(), 0, []]],
+    ["setPersonField", [id, { person: [], company: [], job: [], application: [] },
+      { id: randomUUID(), change: { kind: "column", id: randomUUID(), mode: "blank", text: "Availability" } }]],
+  ] as const;
   const reached: string[] = [];
   const config = { publicUrl: "http://127.0.0.1:3100" } as RunConfig;
   const world = { scenario: { pages: [] }, now: () => new Date() } as unknown as WorldPorts;
@@ -74,7 +87,7 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
     if (path === home && req.method === "POST") {
       let body = "";
       for await (const chunk of req) body += chunk;
-      writes.push(body);
+      writes.push(`${req.headers["rsc-action-id"]} ${body}`);
       return res.end();
     }
     if (path === `${home}?finished` || path === `${home}?egress`) {
@@ -98,22 +111,28 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
         const live = new EventSource('/${id}/chats/live');
         live.onmessage = async () => {
           live.close();
-          const press = (op, action = 'act') => fetch(location.href, {
+          const press = (action, args) => fetch(location.href, {
             method: 'POST', headers: {'rsc-action-id':'ab1234#'+action, 'x-dreach-press':'${id}', accept:'text/x-component'},
-            body: JSON.stringify(['${id}', op, {}])
+            body: JSON.stringify(args)
           });
           const [external] = await Promise.allSettled([
             fetch('https://egress.invalid/', {mode:'no-cors'}),
-            press('people.add'), press('platform.key'), press('integrations.connect'), press('messaging.connect'),
-            press('ats.submit', '$$hoist_0'), press('platform.key', '$$hoist_0'),
-            ...['saveSetting','saveDarkMode','changeView','createView','inviteTeamMembers','buySeats','connectProvider',
-                'connectZoho','connectPassword','connectPasswordRows','setSeatCap','saveTaskLabels'].map(action => press({},action)),
+            ...${JSON.stringify(presses)}.map(([action,args]) => press(action,args)),
+            ...['platform.key','platform.set','integrations.connect','messaging.connect','farm.run']
+              .map(op => press('act', ['${id}',op,{}])),
+            press('$$hoist_0', ['${id}','platform.key',{}]),
+            press('changeView', ['${id}', {key:'account.seat'}, {}]),
+            press('changeView', ['${other}', {key:'account.views'}, {}]),
+            ...['saveSetting','saveDarkMode','inviteTeamMembers','buySeats','connectProvider',
+                'connectZoho','connectPassword','connectPasswordRows','setSeatCap'].map(action => press(action,['${id}',{},{}])),
             fetch('${leads}.rsc?new=1', {
               method: 'POST', headers: {'rsc-action-id':'ab1234#find', 'x-dreach-read':'1', accept:'text/x-component'},
               body: JSON.stringify(['${id}', 'acme'])
             }),
             ...${JSON.stringify(reads)}.map(url => fetch(url)),
             ...['/mcp','/hooks/mail','/signin','/${id}/dialer/token','/${id}/settings/ai-agents.rsc',
+                '/${id}/reports/${other}.rsc','/${id}/reports/rows','/${id}/reports/ats/export',
+                '/${id}/reports/sonar','/${id}/payroll','/${id}/upload','/${id}/internal/linkedin',
                 '/${id}/internal/leads.rsc','/${id}/%73ettings','?bounce','?internal','${hidden}'].map(url => fetch(url)),
             new Promise(resolve => {
               const socket = new WebSocket('${hidden.replace("http:", "ws:")}');
@@ -167,7 +186,7 @@ test("Chromium follows workspace redirects, streams chat and presses without rea
   await session.act({ op: "move", x: 0, y: 799 });
   await session.act({ op: "click", x: 890, y: 284 });
   assert.ok(results.jpeg.equals((await session.capture()).jpeg));
-  assert.deepEqual(writes.sort(), ["ats.submit", "people.add"].map(op => JSON.stringify([id, op, {}])));
+  assert.deepEqual(writes.sort(), presses.map(([action, args]) => `ab1234#${action} ${JSON.stringify(args)}`).sort());
   assert.deepEqual(reached.sort(), [...reads.map(path => `GET ${path}`), `POST ${leads}.rsc?new=1`].sort());
   assert.deepEqual(leaked, []);
   assert.equal(connections, 0);

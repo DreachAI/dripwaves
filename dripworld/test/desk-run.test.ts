@@ -17,6 +17,9 @@ const independent = {
   ...page, url: "https://www.linkedin.com/in/sam-yu",
   text: `Sam Yu - Engineer (Independent) | LinkedIn\nPhone: ${phone}`,
 };
+const linked = { ...page, text: "Lee Mo - Director at Co | LinkedIn\nCompany website: https://co.example/" };
+const row = `- Lee Mo, Director — ${url} | Email: ${email} | Phone: ${phone}`;
+const team: Page = { ...page, kind: "site", url: "https://co.example/team", text: `Co Leadership Team\n${row}` };
 
 function desk(pages = [page, independent], fault = "") {
   const world = { now: () => new Date("2026-01-01"), scenario: { pages } } as WorldPorts;
@@ -51,6 +54,55 @@ function desk(pages = [page, independent], fault = "") {
     runDesk(leads, ports, { model }, controller.signal);
   return { run, writes, queries, controller };
 }
+
+test("one complete employer row verifies only the missing hinted address before one decision", async t => {
+  const prompts: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    prompts.push(JSON.parse(String(init.body)).messages[1].content);
+    return Response.json({ choices: [{ message: { content: '{"decision":"save"}' } }] });
+  });
+  for (const [kind, handle] of Object.entries({ email, phone })) {
+    const { run, writes, queries } = desk([linked, team]);
+    const report = await run([{ ...client, hint: { ...client.hint, [kind]: handle } }], "mock");
+    assert.deepEqual(report.calls, { web: 4, mcp: 3, model: 1 });
+    assert.deepEqual(queries[2], { name: "scrape", arguments: { url: team.url } });
+    assert.deepEqual(writes[0].input.addresses, [{ kind: "linkedin", handle: "lee-co" }, { kind, handle }]);
+    assert.ok(String(writes[1].input.body).includes(team.url));
+    assert.equal(report.outcomes[0].hiring, "unconfirmed");
+  }
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts.every(prompt => prompt.includes(team.url)));
+});
+
+test("team corroboration rejects incomplete, ambiguous, conflicting or unavailable evidence", async () => {
+  const lead = { ...client, hint: { ...client.hint, phone } };
+  for (const text of [
+    team.text.replace("Co Leadership", "Other Leadership"),
+    team.text.replace("Lee Mo", "Lee Moss"),
+    team.text.replace("Director", "Manager"),
+    team.text.replace(url, `${url}-other`),
+    team.text.replace(phone, "+14155550102"),
+    team.text.replace(` | Phone: ${phone}`, ""),
+    `${team.text}\n${row}`,
+    `${team.text}\n${"x".repeat(25_000)}`,
+  ]) {
+    const { run, writes } = desk([linked, { ...team, text }]);
+    assert.equal((await run([lead])).outcomes[0].status, "unmatched");
+    assert.deepEqual(writes, []);
+  }
+  for (const pages of [
+    [linked], [linked, { ...team, publishedAt: "2027-01-01" }],
+    [{ ...linked, text: `${linked.text}\nContact email: other@co.example` }, team],
+  ]) {
+    const { run, writes } = desk(pages);
+    assert.equal((await run([lead])).outcomes[0].status, "unmatched");
+    assert.deepEqual(writes, []);
+  }
+  const { run } = desk([{ ...linked, text: `${linked.text}\nPhone: +14155550102` }, team]);
+  const report = await run([lead]);
+  assert.equal(report.outcomes[0].status, "unmatched");
+  assert.equal(report.calls.web, 2);
+});
 
 test("a refused add can retry and only a confirmed addition blocks duplicates", async () => {
   const { run, writes } = desk([{ ...independent, text: `${independent.text}\nSkills: ` }], "people.add");

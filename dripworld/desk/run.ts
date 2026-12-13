@@ -9,24 +9,47 @@ type Ports = {
   web: (req: Request) => Promise<Response>;
 };
 
-function profile(text: string, hint: Lead["hint"], slug: string) {
+async function profile(text: string, { hint, kind }: Lead, url: string, scrape: (url: string) => Promise<string | null>) {
   const [headline, ...lines] = text.split("\n");
   const match = /^(.+?) - (.+?)(?: at (.+)| \(Independent\)) \| LinkedIn$/.exec(headline);
   if (!match || match[1] !== hint.name) return null;
   const [, name, title, employer] = match;
   const field = (key: string) => lines.find(line => line.startsWith(`${key}: `))?.slice(key.length + 2);
-  const email = field("Contact email");
-  const phone = field("Phone");
-  if ((hint.company && hint.company !== employer) || (hint.email && hint.email !== email) ||
-      (hint.phone && hint.phone !== phone)) return null;
-  const addresses = [{ kind: "linkedin", handle: slug }];
+  let email = field("Contact email");
+  let phone = field("Phone");
+  if ((hint.company && hint.company !== employer) || (hint.email && email && hint.email !== email) ||
+      (hint.phone && phone && hint.phone !== phone)) return null;
+  let citation = "";
+  if ((hint.email && !email) || (hint.phone && !phone)) {
+    const site = field("Company website");
+    if (kind !== "client" || !employer || !site || !/^https:\/\/[\w.-]+\/$/.test(site)) return null;
+    const teamUrl = `${site}team`;
+    const team = await scrape(teamUrl);
+    if (!team) return null;
+    const [heading, ...rows] = team.split("\n");
+    const prefix = `- ${name}, ${title} — `;
+    const matches = rows.map(row => row.split(" | ")).filter(([id]) => id.startsWith(prefix) || id.endsWith(` — ${url}`));
+    if (heading !== `${employer} Leadership Team` || matches.length !== 1) return null;
+    const [identity, ...contacts] = matches[0];
+    if (identity !== prefix + url) return null;
+    const teamEmail = contacts.find(c => c.startsWith("Email: "))?.slice(7);
+    const teamPhone = contacts.find(c => c.startsWith("Phone: "))?.slice(7);
+    if (contacts.length !== Number(!!teamEmail) + Number(!!teamPhone)) return null;
+    if ((email && teamEmail && email !== teamEmail) || (phone && teamPhone && phone !== teamPhone)) return null;
+    if (hint.email && !email) email = teamEmail;
+    if (hint.phone && !phone) phone = teamPhone;
+    if ((hint.email && email !== hint.email) || (hint.phone && phone !== hint.phone)) return null;
+    citation = `Address verified on ${employer} Leadership Team: ${teamUrl}\n`;
+  }
+  const addresses = [{ kind: "linkedin", handle: url.split("/").pop()! }];
   if (email) addresses.push({ kind: "email", handle: email });
   if (phone) addresses.push({ kind: "phone", handle: phone });
-  return {
+  const person = {
     name, title, addresses, location: field("Location") ?? null,
     skills: field("Skills")?.split(",").map(s => s.trim()).filter(Boolean) ?? [],
     company: employer ? { name: employer, domain: null } : null,
   };
+  return { person, citation };
 }
 
 export async function runDesk(leads: Lead[], ports: Ports, options: { model: string | null }, signal: AbortSignal) {
@@ -57,8 +80,13 @@ export async function runDesk(leads: Lead[], ports: Ports, options: { model: str
     return result.structuredContent;
   };
 
+  async function scrape(url: string): Promise<string | null> {
+    const page = await web("scrape", { url });
+    return page.statusCode === 200 && page.truncated === false ? page.content : null;
+  }
   const seen = new Set<string>();
-  async function processLead({ hint, line, kind }: Lead) {
+  async function processLead(lead: Lead) {
+    const { hint, line, kind } = lead;
     const name = hint.name;
     if (!name) return { status: "unmatched" };
     const { results } = await web("search", { query: `"${name}" site:linkedin.com/in` });
@@ -69,10 +97,10 @@ export async function runDesk(leads: Lead[], ports: Ports, options: { model: str
     const url: string = hits[0].url;
     const slug = url.split("/").pop()!;
     if (seen.has(`linkedin:${slug.toLowerCase()}`)) return { url, status: "duplicate" };
-    const page = await web("scrape", { url });
-    if (page.statusCode !== 200 || page.truncated) return { url, status: "unmatched" };
-    const person = profile(page.content, hint, slug);
-    if (!person) return { url, status: "unmatched" };
+    const text = await scrape(url);
+    const verified = text && await profile(text, lead, url, scrape);
+    if (!verified) return { url, status: "unmatched" };
+    const { person, citation } = verified;
     const keys = person.addresses.map(a => `${a.kind}:${a.handle.trim().toLowerCase()}`);
     if (keys.some(key => seen.has(key))) return { url, status: "duplicate" };
     let hiring = kind === "client" ? "unconfirmed" : undefined;
@@ -89,7 +117,7 @@ export async function runDesk(leads: Lead[], ports: Ports, options: { model: str
       if (source) evidence = `\n${source.title}\nSource: ${source.url}`;
     }
     const context = hiring ? `Hiring: ${hiring}. Client opportunity not qualified.${evidence}\n` : "";
-    const choice = await decide({ line, excerpt: context + page.content }, options.model, signal);
+    const choice = await decide({ line, excerpt: context + citation + text }, options.model, signal);
     calls.model += choice.requests;
     inputTokens = inputTokens === null || choice.inputTokens === null ? null : inputTokens + choice.inputTokens;
     outputTokens = outputTokens === null || choice.outputTokens === null ? null : outputTokens + choice.outputTokens;
@@ -107,7 +135,7 @@ export async function runDesk(leads: Lead[], ports: Ports, options: { model: str
     const id = ports.mint(`note:${url}`);
     const note = await act("people.note", {
       id, personId, companyId: null, jobId: null, applicationId: null, file: null,
-      body: `${context}${kind} referral: ${page.title}\nSource: ${url}`,
+      body: `${context}${citation}${kind} referral: ${hits[0].title}\nSource: ${url}`,
     });
     const saved = note?.status === "noted" && note.id === id && note.personId === personId;
     return { url, personId, hiring, status: saved ? "saved" : "partial" };

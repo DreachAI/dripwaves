@@ -1,0 +1,4 @@
+FROM postgres:18
+RUN apt-get update && apt-get install -y --no-install-recommends libfaketime \
+    && ln -s "$(find /usr/lib -path '*/faketime/libfaketime.so.1' -print -quit)" /usr/local/lib/libfaketime.so.1 \
+    && rm -rf /var/lib/apt/lists/*

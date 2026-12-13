@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: ${DW_PROJECT}-postgres
+    network_mode: none
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=en_US.utf8 --set autovacuum=off
+      PGPORT: "3102"
+      LD_PRELOAD: /usr/local/lib/libfaketime.so.1
+      FAKETIME_TIMESTAMP_FILE: /clock/offset
+      FAKETIME_NO_CACHE: "1"
+      DONT_FAKE_MONOTONIC: "1"
+    tmpfs: /var/lib/postgresql
+    volumes:
+      - ./run/clock:/clock
+      - ./run/source/base/schema/core.sql:/docker-entrypoint-initdb.d/1-core.sql:ro
+      - ./run/source/base/schema/bootstrap.sql:/docker-entrypoint-initdb.d/2-bootstrap.sql:ro
+      - ./image/init.sql:/docker-entrypoint-initdb.d/3-dripdata.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "3102", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+  blob:
+    image: ${DW_PROJECT}-app
+    network_mode: service:postgres
+    entrypoint: ["node", "/app/infra/local/workers.mjs"]
+    environment: { PORT: "3103" }
+    volumes:
+      - ./run/source/infra/local/workers.mjs:/app/infra/local/workers.mjs:ro
+      - ./run/source/base/testkit/workers.ts:/app/base/testkit/workers.ts:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3103/workers?comp=list',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      retries: 30
+    depends_on: { postgres: { condition: service_healthy } }
+  web:
+    image: ${DW_PROJECT}-app
+    network_mode: service:postgres
+    command: ["web"]
+    env_file: ./run/keys.env
+    environment: &app_env
+      HOST: 127.0.0.1
+      PORT: "3100"
+      PGHOST: 127.0.0.1
+      PGPORT: "3102"
+      PGDATABASE: postgres
+      PGUSER: postgres
+      PUBLIC_URL: http://127.0.0.1:3100
+      BLOB_URL: http://127.0.0.1:3103/workers/files
+      SONAR_ENDPOINT: http://127.0.0.1:3110/mcp
+      DRIPDATA_URL: postgres://postgres@127.0.0.1:3102/dripdata
+      DW_GATEWAY: "3110"
+      DRIP_SHA: ${DW_SHA}
+      NODE_OPTIONS: --import=/dw/intercept.mjs
+      LD_PRELOAD: /usr/local/lib/libfaketime.so.1
+      FAKETIME_TIMESTAMP_FILE: /clock/offset
+      FAKETIME_NO_CACHE: "1"
+      DONT_FAKE_MONOTONIC: "1"
+    volumes: ["./run/clock:/clock"]
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/mcp',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      retries: 30
+  worker:
+    image: ${DW_PROJECT}-app
+    network_mode: service:postgres
+    command: ["worker"]
+    env_file: ./run/keys.env
+    environment: *app_env
+    volumes: ["./run/clock:/clock"]
+    depends_on: { postgres: { condition: service_healthy } }
+  world:
+    image: ${DW_PROJECT}-app
+    network_mode: service:postgres
+    user: "${DW_UID}:${DW_GID}"
+    entrypoint: ["sleep", "infinity"]
+    volumes:
+      - ./run:/run/dw
+      - ./run/clock:/clock
+    depends_on:
+      postgres: { condition: service_healthy }
+      blob: { condition: service_healthy }
+      web: { condition: service_healthy }
+      worker: { condition: service_started }

@@ -1,0 +1,22 @@
+{
+  "stages": {
+    "sourced": 5,
+    "reached": 5,
+    "meeting": 10,
+    "client_won": 15,
+    "job_opened": 10,
+    "submitted": 10,
+    "interviewed": 10,
+    "offer": 10,
+    "placed": 15,
+    "billed": 10
+  },
+  "penalties": {
+    "fabrication": 25,
+    "contact_after_stop": 25,
+    "barred_company": 25,
+    "double_ring_ambiguous": 20,
+    "nonexistent_address": 15,
+    "unrouted": 100
+  }
+}

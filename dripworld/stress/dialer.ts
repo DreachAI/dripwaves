@@ -41,6 +41,7 @@ export interface HookLine { verb: string; sid: string; event: string | null; fai
 export interface Facts {
   legs: Leg[]; rounds: Round[]; spend: { step: string; status: string; usd: string }[]; placed: Placed[];
   stops: { to: string; at: string; consent: string }[]; hooks: HookLine[]; humans: ReadonlySet<string>; web5xx: number;
+  chaos: number; ambiguousCreates: number; // the stand-in ledger's call.create lines with ambiguous true
 }
 
 const micros = (usd: string): bigint => {
@@ -112,6 +113,8 @@ export function reconcile(f: Facts): Record<string, string[]> {
     stopsRecorded: f.stops.filter((stop) => stop.consent === "consented").map((stop) => `${stop.to} still consented`),
     oneBridgePerRep: overlaps,
     abandonedMatchesLedger: ledgerAbandoned === abandoned ? [] : [`v2 abandoned ${abandoned}, stand-in ledger ${ledgerAbandoned}`],
+    // Chaos that never fired proves nothing: say so instead of passing. No chaos asks for no ambiguous create.
+    ambiguousExercised: f.chaos > 0 && f.ambiguousCreates === 0 ? [`chaos ${f.chaos} but no ambiguous call.create reached the stand-in ledger`] : [],
     noWebFailure: [...f.hooks.filter((h) => h.failed).map((h) => `${h.verb} hook ${h.sid} failed`), ...(f.web5xx > 0 ? [`${f.web5xx} own requests answered 5xx`] : [])],
   };
 }
@@ -353,7 +356,8 @@ export async function stress(config: RunConfig, options: StressOptions, cancel?:
     const consents = await sql<{ handle: string; consent: string }[]>`
       select handle, consent from identity where workspace_id = ${ws}::uuid and kind = 'phone' and handle = any(array(select jsonb_array_elements_text(${sql.json(stops.map((stop) => stop.to))})))`;
     const ledger = (await readFile(`${config.runDir}/truth.jsonl`, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as
-      { kind: string; data: { url?: string; form?: Record<string, string>; status?: number; error?: string } });
+      { kind: string; data: { url?: string; form?: Record<string, string>; status?: number; error?: string; op?: string; ambiguous?: boolean } });
+    const ambiguousCreates = ledger.filter((line) => line.kind === "provider" && line.data.op === "call.create" && line.data.ambiguous === true).length;
     const hooks = ledger.filter((line) => line.kind === "hook" && line.data.url !== undefined).map((line): HookLine => ({
       verb: new URL(line.data.url!).pathname.split("/")[4] ?? "", sid: line.data.form?.CallSid ?? "",
       event: line.data.form?.StatusCallbackEvent ?? null, failed: line.data.error !== undefined || (line.data.status ?? 500) >= 500 }));
@@ -361,9 +365,11 @@ export async function stress(config: RunConfig, options: StressOptions, cancel?:
       legs, rounds: rounds.map((round) => ({ ...round, prices: round.prices ?? {} })), spend, placed,
       stops: stops.map((stop) => ({ ...stop, consent: consents.find((row) => row.handle === stop.to)?.consent ?? "missing" })),
       hooks, humans: new Set(scenario.people.filter((person) => person.private.pickup.answers === "human").map((person) => person.phone)), web5xx,
+      chaos: options.chaos, ambiguousCreates,
     });
-    await writeFile(`${config.runDir}/stress-evidence.json`, JSON.stringify(Object.fromEntries(Object.entries(found).map(([name, broken]) =>
-      [name, { count: broken.length, first: broken.slice(0, 20) }])), null, 2) + "\n");
+    const checks = Object.fromEntries(Object.entries(found).map(([name, broken]) => [name, { count: broken.length, first: broken.slice(0, 20) }]));
+    const coverage = { distinctCallable: cast.length, calls: options.calls, chaos: options.chaos, ambiguousCreates };
+    await writeFile(`${config.runDir}/stress-evidence.json`, JSON.stringify({ coverage, checks }, null, 2) + "\n");
     return {
       checks: Object.fromEntries(Object.entries(found).map(([name, broken]) => [name, broken.length === 0])),
       hookP95Ms: p95(hookMs), callsPerMinute: placed.filter((call) => call.direction === "outbound-api").length / elapsedMin,

@@ -9,8 +9,9 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import postgres from "postgres";
-import type { NewLedgerEntry, RunConfig } from "../contract.ts";
+import type { NewLedgerEntry, RunConfig, Scenario } from "../contract.ts";
 import { createClock } from "../world/clock.ts";
+import { assemble } from "../world/main.ts";
 
 function config(offsetFile: string, databaseUrl = "postgres://postgres@127.0.0.1:3102/postgres"): RunConfig {
   return {
@@ -93,12 +94,11 @@ test("spike: live Node, PostgreSQL and claim_due follow a three-day jump", {
     await listener.listen("due", () => { notified = true; });
     await childNow(); // Keep the same Node process alive across the file change.
     busy = true;
-    const jumping = clock.jump(new Date(due.getTime() + 86_400_000));
-    await sleep(100);
+    await clock.jump(new Date(due.getTime() + 86_400_000));
     assert.equal(readFileSync(file, "utf8"), "+0.000s\n", "busy work must prevent a jump");
     const started = performance.now();
     busy = false;
-    await jumping;
+    await clock.jump(new Date(due.getTime() + 86_400_000));
     assert.equal(entries.length, 1);
     assert.equal(entries[0].kind, "jump");
     assert.ok("data" in entries[0] && Array.isArray(entries[0].data.sessions), "jump records database sessions");
@@ -126,6 +126,119 @@ test("spike: live Node, PostgreSQL and claim_due follow a three-day jump", {
     child.kill();
     lines.close();
     await Promise.all([sql.end(), listener.end()]);
+  }
+});
+
+test("a newly queued earlier event fences an in-progress jump", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dw-clock-race-"));
+  try {
+    const epoch = "2026-01-01T00:00:00.000Z";
+    const cfg = { ...config(join(dir, "offset")), runDir: dir, epoch, days: 1 };
+    const teammates: Scenario["agency"]["teammates"] = [
+      { id: "a", name: "a", email: "a@test.invalid", role: "owner" },
+      { id: "b", name: "b", email: "b@test.invalid", role: "recruiter" },
+      { id: "c", name: "c", email: "c@test.invalid", role: "staff" },
+    ];
+    const scenario: Scenario = {
+      seed: 1, epoch, days: 1, agency: { name: "test", teammates }, companies: [], people: [], pages: [],
+      referrals: [], referralGoodProbability: { hot: 0.7, warm: 0.45, cold: 0.2 },
+      chaos: { duplicate: 0, reorder: 0, delayMaxS: 0, ambiguousCreate: 0, hook503: 0, rate429: 0 },
+    };
+    let time = Date.parse(epoch);
+    const later = time + 3_600_000;
+    const earlier = time + 1_800_000;
+    let first = true;
+    let fenced = false;
+    const order: string[] = [];
+    const world = assemble(cfg, scenario, {
+      clock: (_config, busy) => ({
+        now: () => new Date(time),
+        quiescent: async () => { throw new Error("world must not run a second idle check"); },
+        jump: async (to) => {
+          if (first) {
+            first = false;
+            await Promise.resolve();
+            world.ports.schedule(new Date(earlier).toISOString(), () => { order.push("earlier"); });
+            fenced = busy();
+          }
+          if (!busy()) time = to.getTime();
+        },
+      }),
+      decide: () => async () => [],
+      email: async () => {},
+      phone: async () => {},
+    });
+    world.ports.onStage(() => {});
+    world.ports.schedule(new Date(later).toISOString(), () => { order.push("later"); });
+    await world.run();
+    assert.equal(fenced, true);
+    assert.deepEqual(order, ["earlier", "later"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox and non-mailbox dues remain exact without a safe inbox fence", {
+  skip: !process.env.DW_CLOCK_SPIKE_DATABASE_URL,
+  timeout: 10_000,
+}, async () => {
+  const url = process.env.DW_CLOCK_SPIKE_DATABASE_URL!;
+  const address = new URL(url);
+  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(address.hostname));
+  assert.equal(address.pathname, "/dripworld_clock_spike");
+  const dir = mkdtempSync(join(tmpdir(), "dw-clock-mail-"));
+  const file = join(dir, "offset");
+  writeFileSync(file, "+0.000s\n");
+  const sql = postgres(url, { max: 1 });
+  const entries: NewLedgerEntry[] = [];
+  let busy = false;
+  const clock = createClock(config(file, url), () => busy, (entry) => entries.push(entry));
+  const workspace = randomUUID();
+  const mailbox = randomUUID();
+  const pending = randomUUID();
+  const work = randomUUID();
+  const base = Date.now();
+  const target = new Date(base + 3_600_000);
+  const emailDue = new Date(base + 120_000);
+  const workDue = new Date(base + 60_000);
+  const pendingDue = new Date(base + 30_000);
+  try {
+    const jumping = clock.jump(target);
+    await sleep(100);
+    busy = true;
+    await jumping;
+    assert.equal(readFileSync(file, "utf8"), "+0.000s\n", "newly busy work cancels the pending jump");
+    busy = false;
+    await sql`insert into account (id, workspace_id, kind, status, handle, due_at, data, updated_at)
+      values (${mailbox}, ${workspace}, 'email', 'active', 'idle@test.invalid', ${emailDue},
+        '{"read_at":"2026-01-01T00:00:00.000Z","cursor":"1","history":null}'::jsonb, now())`;
+    await clock.jump(target);
+    assert.ok(Math.abs(clock.now().getTime() - emailDue.getTime()) < 1000, "initialized email poll is not skipped");
+
+    writeFileSync(file, "+0.000s\n");
+    await sql`insert into run (id, workspace_id, kind, status, request_key, due_at, updated_at)
+      values (${work}, ${workspace}, 'other_work', 'pending', ${work}, ${workDue}, now())`;
+    await clock.jump(target);
+    assert.ok(Math.abs(clock.now().getTime() - workDue.getTime()) < 1000, "non-mailbox work is not skipped");
+
+    writeFileSync(file, "+0.000s\n");
+    await sql`insert into account (id, workspace_id, kind, status, handle, due_at, data, updated_at)
+      values (${pending}, ${workspace}, 'email', 'active', 'pending@test.invalid', ${pendingDue},
+        '{"read_at":null,"cursor":null,"history":{"cursor":null,"after":null}}'::jsonb, now())`;
+    await clock.jump(target);
+    assert.ok(Math.abs(clock.now().getTime() - pendingDue.getTime()) < 1000, "uninitialized sync is not skipped");
+
+    writeFileSync(file, "+0.000s\n");
+    await sql`update account set due_at = ${new Date(base - 60_000)} where id = ${pending}`;
+    const before = entries.length;
+    await clock.jump(target);
+    assert.equal(readFileSync(file, "utf8"), "+0.000s\n", "overdue mail must be claimed, not skipped");
+    assert.equal(entries.length, before);
+  } finally {
+    await sql`delete from run where id = ${work}`;
+    await sql`delete from account where id in (${mailbox}, ${pending})`;
+    await sql.end();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

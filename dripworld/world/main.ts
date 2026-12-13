@@ -66,10 +66,13 @@ export function assemble(config: RunConfig, given: Scenario, parts: Parts): Worl
   let failure: unknown;
   let gateway: Gateway | undefined;
   let running: Promise<void> | undefined;
+  let jumpTarget: number | undefined;
 
   const clock = parts.clock(
     config,
-    () => processing || (gateway ? gateway.inFlight() + gateway.hooksInFlight() > 0 : false),
+    () => processing || stopped || failure !== undefined ||
+      (jumpTarget !== undefined && (queue[0]?.at ?? Infinity) < jumpTarget) ||
+      (gateway ? gateway.inFlight() + gateway.hooksInFlight() > 0 : false),
     (entry) => ports.ledger(entry),
   );
 
@@ -201,14 +204,19 @@ export function assemble(config: RunConfig, given: Scenario, parts: Parts): Worl
         await sleep(50);
         continue;
       }
-      // Jump only when idle, and only if nothing new was queued while waiting.
+      // The clock checks idleness once; its busy callback also fences an earlier
+      // event enqueued while those checks or the database read are in flight.
       const target = Math.min(head?.at ?? end, end);
-      if (!(await clock.quiescent())) {
+      if (gateway && gateway.inFlight() + gateway.hooksInFlight() > 0) {
         await sleep(100);
         continue;
       }
-      if (Math.min(queue[0]?.at ?? end, end) !== target) continue;
-      await clock.jump(new Date(target));
+      jumpTarget = target;
+      try {
+        await clock.jump(new Date(target));
+      } finally {
+        jumpTarget = undefined;
+      }
     }
     if (failure !== undefined) throw failure;
   }

@@ -221,7 +221,8 @@ describe("twilio stand-in call lifecycle over signed HTTP", () => {
       // the world's actor heard a human, once: not the rep leg, with the agency number to answer
       assert.equal(s.stimuli.length, 1);
       assert.deepEqual(s.stimuli[0], { at: s.stimuli[0]!.at, actorId: "p1", channel: "call", kind: "call_connected", thread: "call:p1",
-        body: s.stimuli[0]!.body, meta: { to: "+14155550100", call: created.body.sid, round: "R1" } });
+        body: s.stimuli[0]!.body, meta: { to: "+14155550100", call: created.body.sid, round: s.stimuli[0]!.meta.round } });
+      assert.match(String(s.stimuli[0]!.meta.round), /^h:[0-9a-f]{12}$/);
       assert.ok(s.stimuli[0]!.body.length > 0);
       const repEnd = s.ops("call.end").find((d) => d.sid === rep);
       assert.equal(repEnd!.status, "completed");
@@ -292,6 +293,32 @@ describe("twilio stand-in call lifecycle over signed HTTP", () => {
       assert.ok(s.ops("call.update").some((d) => d.path === "/hooks/twilio/ws/next"));
       const mine = JSON.stringify(s.ledger.flatMap((e) => (e.kind === "provider" && e.data.op ? [e.data] : [])));
       for (const leak of ["SECRET", "mac=", "token=", "127.0.0.1", "ECONNREFUSED", "?"]) assert.ok(!mine.includes(leak), `ledger leaks ${leak}`);
+    });
+  });
+
+  it("hides non-UUID leg and round values from the ledger and the actor's stimulus, keeping UUIDs for correlation", async () => {
+    const secret = "round-SECRETROUND&x=1";
+    const leg = "leg-SECRETLEG";
+    const uuid = randomUUID();
+    await using([person(1, "human", 2), person(2, "busy", 1)], {}, async (s) => {
+      const rep = await repJoin(s.world, { workspace: "ws", round: secret, rep: "rep-1" });
+      const sid = (await s.ring(phone(1), secret, leg)).body.sid as string;
+      await s.ring(phone(2), uuid, uuid);
+      await s.drain();
+      const mine = JSON.stringify([s.ledger.flatMap((e) => (e.kind === "provider" && e.data.op ? [e.data] : [])), s.stimuli]);
+      for (const leak of ["SECRET", "round-", "leg-", "&x=1"]) assert.ok(!mine.includes(leak), `leaks ${leak}`);
+      // routing is untouched: the web still got the raw values, and the actor was heard
+      assert.ok(s.hooks("answer").some((h) => h.query.round === secret && h.query.call === leg));
+      assert.equal(s.stimuli.length, 1);
+      const joined = s.ops("conf.join");
+      assert.equal(new Set(joined.map((d) => d.name)).size, 1);
+      assert.match(joined[0]!.name, /^dial:h:[0-9a-f]{12}$/);
+      const end = s.ops("call.end").find((d) => d.sid === sid)!;
+      assert.deepEqual([end.round, end.leg, s.ops("call.create")[0]!.round], [joined[0]!.round, s.ops("call.create")[0]!.leg, joined[0]!.round]);
+      assert.ok(s.ops("call.end").some((d) => d.sid === rep && d.round === joined[0]!.round));
+      // a UUID round and leg pass through so the stress run can still correlate
+      const busy = s.ops("call.create").find((d) => d.to === phone(2))!;
+      assert.deepEqual([busy.round, busy.leg], [uuid, uuid]);
     });
   });
 
@@ -441,12 +468,14 @@ describe("twilio stand-in create failures", () => {
         assert.equal(listed.body.next_page_uri, null);
         assert.equal(listed.body.calls[0].to, phone(1));
         const [first] = s.ops("call.create");
-        assert.deepEqual([first!.placed, first!.ambiguous, first!.leg, first!.attempt], [true, true, "L1", 0]);
+        assert.deepEqual([first!.placed, first!.ambiguous, first!.attempt], [true, true, 0]);
+        assert.match(first!.leg, /^h:[0-9a-f]{12}$/);
         // a driver that rings the leg again is visible in the ledger: same leg, later attempt, a different SID
         const again = await s.ring(phone(1), "R", "L1");
         assert.equal(again.status, 201);
         const creates = s.ops("call.create");
         assert.deepEqual(creates.map((d) => d.attempt), [0, 1]);
+        assert.equal(creates[0]!.leg, creates[1]!.leg, "a digested leg still correlates");
         assert.notEqual(creates[0]!.sid, creates[1]!.sid);
       });
     } finally {
@@ -613,13 +642,15 @@ describe("twilio stand-in dialer stress", () => {
     try {
       await using(people, chaos, async (s) => {
         const repSids: string[] = [];
+        const allIds: string[] = [];
         for (let r = 0; r < rounds; r++) {
-          const ids = Array.from({ length: reps }, (_, k) => `R${k}-${r}`);
+          const ids = Array.from({ length: reps }, () => randomUUID());
+          allIds.push(...ids);
           const joined = await Promise.all(ids.map((id) => repJoin(s.world, { workspace: "ws", round: id, rep: `rep-${id}` })));
           repSids.push(...joined);
           await Promise.all(ids.flatMap((id, k) => Array.from({ length: lines }, (_, l) => {
             const p = people[(r * reps + k) * lines + l]!;
-            return s.ring(p.phone, id, `L${p.id}`, "DetectMessageEnd", AbortSignal.timeout(60)).catch(() => null);
+            return s.ring(p.phone, id, randomUUID(), "DetectMessageEnd", AbortSignal.timeout(60)).catch(() => null);
           })));
           await s.settled();
           for (const id of ids) s.round(id).expected = s.ops("call.create").filter((d) => d.round === id && d.placed).length;
@@ -670,7 +701,7 @@ describe("twilio stand-in dialer stress", () => {
         assert.ok(s.stimuli.every((x) => x.channel === "call"));
         const abandoned = s.ops("call.end").filter((d) => !d.rep && d.by === "human" && !d.bridged).length;
         let dropped = 0;
-        for (const k of Array.from({ length: reps }, (_, k) => k)) for (let r = 0; r < rounds; r++) dropped += s.round(`R${k}-${r}`).dropped;
+        for (const id of allIds) dropped += s.round(id).dropped;
         assert.equal(dropped, abandoned);
         assert.ok(abandoned > 0, "the run never abandoned a pickup, so the check proved nothing");
         // the web never failed, every hook was signed, and the stand-in raised nothing

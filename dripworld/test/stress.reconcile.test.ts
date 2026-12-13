@@ -37,6 +37,7 @@ function clean(): Facts {
     ],
     humans: new Set(["+14150000001", "+14150000002", "+14150000003"]),
     web5xx: 0,
+    chaos: 0.2, ambiguousCreates: 3,
   };
 }
 const broken = (facts: Facts) => Object.entries(reconcile(facts)).filter(([, found]) => found.length).map(([name]) => name);
@@ -165,4 +166,12 @@ test("a world that stops early also cancels the driver first", async () => {
   };
   await assert.rejects(stressWorld(world, drive), /world stopped during stress/);
   assert.deepEqual(log, ["driver settled", "stop"]);
+});
+
+test("chaos that never produced an ambiguous create is missing coverage, and no chaos asks for none", () => {
+  const quiet = clean();
+  quiet.ambiguousCreates = 0;
+  assert.deepEqual(broken(quiet), ["ambiguousExercised"]);
+  quiet.chaos = 0;
+  assert.deepEqual(broken(quiet), []);
 });

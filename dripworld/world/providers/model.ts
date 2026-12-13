@@ -8,7 +8,10 @@ const SAY_DONE = "Offline script: ran two scripted web searches (hiring companie
 const SAY_REFUSED = "A web search was refused, so I could not finish looking for hiring companies and candidates.";
 const REFUSED = /"status"\s*:\s*"(?:refused|later|failed|error|busy)"/;
 const STEPS_MAX = 5;
-const WORK = /\b(?:bd|business development|clients?|prospects?|leads?|sourc\w*|candidates?|recruit\w*|referrals?|hiring)\b/i;
+const WORK = /\b(?:bd|business development|prospect\w*|sourc\w*|candidates?|recruit\w*|referrals?|hiring)\b/i;
+// harness/prompt.ts puts the current ask in `Latest ask: <data source="ask">` (or `Watch instruction:`); escapeData
+// turns any `<data` inside room history, guides or bodies into `<\data`, so only the real blocks match.
+const CURRENT_ASK = /(?:Latest ask|Watch instruction): <data source="(?:ask|instruction)">([\s\S]*?)<\/data>/g;
 const WIRES = { "api.anthropic.com": "/v1/messages", "api.river.ai": "/v1/chat/completions" } as const;
 
 type Message = { role?: string; content?: unknown };
@@ -43,16 +46,18 @@ function textOf(content: unknown): string {
 
 // Offline reply in the pinned Worker protocol (harness/contract/reply.ts `Answered`): {"calls":[...],"ack"?} while the
 // script has steps left, then {"say"}. The step is how many assistant replies this turn already holds. A
-// `run/model-script.json` entry {match, text?, steps?} whose match occurs in the turn's first user message
+// `run/model-script.json` entry {match, text?, steps?} whose match occurs in the current ask
 // overrides the defaults; otherwise hiring, referral and candidate asks get BD_STEPS and everything else a plain
-// say. A refused result in any later user message ends the tool steps and the say reports the refusal.
-async function scripted(runDir: string, messages: Message[]): Promise<string> {
+// say. Only the current ask is matched, never guides or history; a request with no current ask is not a Worker
+// turn and gets null. A refused result in any later user message ends the tool steps and the say reports the refusal.
+async function scripted(runDir: string, messages: Message[]): Promise<string | null> {
   const entries: Entry[] = await readFile(join(runDir, "model-script.json"), "utf8").then(JSON.parse, (error) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
   const users = messages.filter((message) => message.role === "user").map(({ content }) => textOf(content));
-  const ask = users[0] ?? "";
+  const ask = [...(users[0] ?? "").matchAll(CURRENT_ASK)].at(-1)?.[1];
+  if (ask === undefined) return null;
   const done = messages.filter((message) => message.role === "assistant").length;
   const entry = entries.find(({ match }) => ask.includes(match));
   const steps = (entry ? (entry.steps ?? []) : WORK.test(ask) ? BD_STEPS : []).slice(0, STEPS_MAX);
@@ -119,6 +124,9 @@ export const model: Provider = async (asked, host, world) => {
   }
   const body = JSON.parse(raw) as { model?: string; stream?: boolean; messages?: Message[] };
   const text = await scripted(runDir, body.messages ?? []);
+  if (text === null) {
+    return json({ error: { type: "invalid_request_error", message: "offline script answers Worker turns only" } }, 422);
+  }
   const render = host === "api.anthropic.com" ? anthropic : chat;
   const [input, output] = [Math.ceil(raw.length / 4), Math.ceil(text.length / 4)];
   return render(body.model ?? "dripworld-script", text, input, output, body.stream === true);

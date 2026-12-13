@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Actor, Deliver, Meta, PhonePersona, Provider, WorldPorts } from "../../contract.ts";
 
 // Twilio stand-in: calls, conferences, recordings, numbers and texts, plus a TwiML interpreter.
@@ -71,6 +72,11 @@ const notLive = (): Response => fail(400, 21220, "Call is not in-progress");
 // The ledger never holds a URL's host, query or credentials (callback queries carry signed tokens) nor raw error text.
 const where = (url: string): string => (URL.canParse(url) ? new URL(url).pathname : "invalid");
 const why = (error: unknown): string => (error instanceof Error ? error.name : "error");
+// Leg and round values come from URL query strings. The pinned app uses UUIDs, which are kept so ledger lines
+// still correlate; anything else is replaced by a deterministic digest. Conference names are `dial:<round>`.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const safe = (v: string): string => (v === "" || UUID.test(v) ? v : `h:${createHash("sha256").update(v).digest("hex").slice(0, 12)}`);
+const safeRoom = (name: string): string => (name.startsWith("dial:") ? `dial:${safe(name.slice(5))}` : safe(name));
 const led = (w: WorldPorts, data: Meta): void => w.ledger({ kind: "provider", data: { host: "api.twilio.com", ...data } });
 const at = (w: WorldPorts, seconds: number, fn: () => Promise<void> | void): void =>
   w.schedule(iso(new Date(w.now().getTime() + seconds * 1000)), fn);
@@ -175,7 +181,7 @@ async function answer(w: WorldPorts, c: Call): Promise<void> {
   c.status = "in-progress";
   c.started = w.now();
   c.by = detected(c);
-  led(w, { op: "call.answer", sid: c.sid, to: c.to, leg: c.leg, round: c.round, answers: c.answers, by: c.by });
+  led(w, { op: "call.answer", sid: c.sid, to: c.to, leg: safe(c.leg), round: safe(c.round), answers: c.answers, by: c.by });
   await event(w, c, "answered");
   if (c.dir === "outbound-dial") {
     if (c.url === "") return bridge(w, c);
@@ -305,7 +311,7 @@ async function bridge(w: WorldPorts, child: Call): Promise<void> {
   const parent = child.peer;
   if (!parent || parent.ended) return finish(w, child, "completed");
   parent.bridged = child.bridged = true;
-  led(w, { op: "bridge", via: "number", sids: [parent.sid, child.sid], round: child.round });
+  led(w, { op: "bridge", via: "number", sids: [parent.sid, child.sid], round: safe(child.round) });
   hangupLater(w, child);
   heard(w, parent);
 }
@@ -315,7 +321,7 @@ function heard(w: WorldPorts, c: Call): void {
   if (c.heard || !c.actor || c.rep || c.dir !== "outbound-api" || c.answers !== "human") return;
   c.heard = true;
   w.stimulus({ at: iso(w.now()), actorId: c.actor.id, channel: "call", kind: "call_connected", thread: `call:${c.actor.id}`,
-    body: "The agency's call connected to you.", meta: { to: c.from, call: c.sid, round: c.round } });
+    body: "The agency's call connected to you.", meta: { to: c.from, call: c.sid, round: safe(c.round) } });
 }
 
 function hangupLater(w: WorldPorts, c: Call): void {
@@ -342,7 +348,7 @@ async function join(w: WorldPorts, c: Call, d: Dialing, node: Node): Promise<voi
   };
   conf.parts.set(c.sid, p);
   c.party = p;
-  led(w, { op: "conf.join", sid: c.sid, conference: conf.sid, name, round: c.round, rep: c.rep });
+  led(w, { op: "conf.join", sid: c.sid, conference: conf.sid, name: safeRoom(name), round: safe(c.round), rep: c.rep });
   if (p.cb && p.events.has("join")) {
     await post(w, p.cb, { StatusCallbackEvent: "participant-join", ConferenceSid: conf.sid, FriendlyName: name, CallSid: c.sid,
       AccountSid: s.account, Timestamp: rfc(w.now())! });
@@ -360,7 +366,7 @@ async function join(w: WorldPorts, c: Call, d: Dialing, node: Node): Promise<voi
   }
   const talkers = [...conf.parts.values()].filter((q) => q.connected && q.coach === null);
   if (talkers.length >= 2) {
-    led(w, { op: "bridge", via: "conference", conference: conf.sid, sids: talkers.map((q) => q.call.sid), round: c.round });
+    led(w, { op: "bridge", via: "conference", conference: conf.sid, sids: talkers.map((q) => q.call.sid), round: safe(c.round) });
     for (const q of talkers) if (!q.call.bridged) { q.call.bridged = true; hangupLater(w, q.call); heard(w, q.call); }
   }
 }
@@ -396,7 +402,7 @@ function closeConference(w: WorldPorts, conf: Conf): void {
   conf.ended = true;
   const s = stateOf(w);
   if (s.live.get(conf.name) === conf) s.live.delete(conf.name);
-  led(w, { op: "conf.end", conference: conf.sid, name: conf.name });
+  led(w, { op: "conf.end", conference: conf.sid, name: safeRoom(conf.name) });
 }
 
 async function endConference(w: WorldPorts, conf: Conf): Promise<void> {
@@ -422,7 +428,7 @@ async function finish(w: WorldPorts, c: Call, status: Status): Promise<void> {
     c.priceAt = new Date(c.ended.getTime() + (30 + lag * 90) * 1000);
   }
   led(w, { op: "call.end", sid: c.sid, to: c.to, from: c.from, dir: c.dir, status, seconds: c.seconds, answered: c.started !== null,
-    by: c.by, answers: c.answers, bridged: c.bridged, price: c.price, priceAt: c.priceAt ? iso(c.priceAt) : null, leg: c.leg, round: c.round, rep: c.rep,
+    by: c.by, answers: c.answers, bridged: c.bridged, price: c.price, priceAt: c.priceAt ? iso(c.priceAt) : null, leg: safe(c.leg), round: safe(c.round), rep: c.rep,
     known: c.actor !== undefined });
   const peer = c.peer;
   c.peer = null;
@@ -507,7 +513,7 @@ async function create(x: Ctx): Promise<Response> {
   const r = w.random(w.scenario.seed, "twilio.create", leg, attempt);
   const [limited, unavailable, placed, slow] = [r(), r(), r(), r()];
   const chaos = w.scenario.chaos;
-  const base = { op: "call.create", to, from, leg, round: q.get("round") ?? "", attempt, known: w.actorByAddress(to) !== undefined };
+  const base = { op: "call.create", to, from, leg: safe(leg), round: safe(q.get("round") ?? ""), attempt, known: w.actorByAddress(to) !== undefined };
   if (limited < chaos.rate429) {
     led(w, { ...base, sid: null, status: 429, placed: false });
     return fail(429, 20429, "Too Many Requests");

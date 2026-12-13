@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import postgres from "postgres";
+import postgres, { type Sql } from "postgres";
 import type { Clock, NewLedgerEntry, RunConfig } from "../contract.ts";
 
 // The world process itself runs on wall time; only Postgres, web and worker
@@ -19,25 +19,30 @@ export function createClock(config: RunConfig, busy: () => boolean, ledger: (lin
     return new Date(Date.now() + offset());
   }
 
+  async function quiet(sql: Sql): Promise<boolean> {
+    if (busy()) return false;
+    const idle = async () => {
+      if (busy()) return false;
+      // v2 connects as postgres and sets role=app, so pg_stat_activity.usename
+      // is not necessarily "app". Conservatively count all client sessions.
+      const [row] = await sql<{ busy: boolean }[]>`
+        select exists (
+          select 1 from pg_stat_activity
+          where datname = current_database() and backend_type = 'client backend'
+            and pid <> pg_backend_pid() and state is distinct from 'idle'
+        ) as busy`;
+      return !row.busy && !busy();
+    };
+    if (!(await idle())) return false;
+    await sleep(300);
+    return await idle();
+  }
+
   async function quiescent(): Promise<boolean> {
     if (busy()) return false;
     const sql = postgres(config.databaseUrl, { max: 1, idle_timeout: 1 });
     try {
-      const idle = async () => {
-        if (busy()) return false;
-        // v2 connects as postgres and sets role=app, so pg_stat_activity.usename
-        // is not necessarily "app". Conservatively count all client sessions.
-        const [row] = await sql<{ busy: boolean }[]>`
-          select exists (
-            select 1 from pg_stat_activity
-            where datname = current_database() and backend_type = 'client backend'
-              and pid <> pg_backend_pid() and state is distinct from 'idle'
-          ) as busy`;
-        return !row.busy && !busy();
-      };
-      if (!(await idle())) return false;
-      await sleep(300);
-      return await idle();
+      return await quiet(sql);
     } finally {
       await sql.end();
     }
@@ -45,9 +50,14 @@ export function createClock(config: RunConfig, busy: () => boolean, ledger: (lin
 
   async function jump(to: Date): Promise<void> {
     if (!Number.isFinite(to.getTime())) throw new Error("Invalid jump target");
-    while (!(await quiescent())) await sleep(300);
+    if (busy()) return;
     const sql = postgres(config.databaseUrl, { max: 1, idle_timeout: 1 });
     try {
+      if (!(await quiet(sql))) {
+        // A busy database has no world event to consume before the next try.
+        if (!busy()) await sleep(100);
+        return;
+      }
       const [row] = await sql<{ source: string | null; id: string | null; kind: string | null;
         due: Date | null; due_text: string | null }[]>`
         select queue.source, queue.id, queue.kind, queue.due_at as due, queue.due_at::text as due_text
@@ -63,6 +73,7 @@ export function createClock(config: RunConfig, busy: () => boolean, ledger: (lin
           ) candidates where due_at is not null and due_at < 'infinity'::timestamptz
           order by due_at, source, id limit 1
         ) queue on true`;
+      if (busy()) return;
       const target = Math.min(to.getTime(), row.due?.getTime() ?? Infinity);
       const from = now();
       const gap = target - from.getTime();
@@ -78,7 +89,11 @@ export function createClock(config: RunConfig, busy: () => boolean, ledger: (lin
         repeats = 0;
       }
       if (gap > 0 && gap < 5_000) {
-        await sleep(gap);
+        const until = performance.now() + gap;
+        while (performance.now() < until) {
+          await sleep(Math.min(100, until - performance.now()));
+          if (busy()) return;
+        }
       } else if (gap >= 5_000) {
         const sessions = await sql<{ user: string; application: string; state: string | null;
           wait: string | null }[]>`

@@ -34,7 +34,7 @@ and built image IDs in `run/image.json`; no image digest is assumed.
 export DRIP_SOURCE=/path/to/pinned/drip-v2
 node cli.ts up
 node cli.ts down
-node cli.ts run --mode rules --seed 1
+node cli.ts run --mode rules --seed 1 --days 1
 node cli.ts down
 node cli.ts stress dialer --reps 3 --lines 5 --calls 2000 --chaos 0.2
 node cli.ts down
@@ -47,6 +47,9 @@ replaces that directory. Run output may include `scenario.json`, `truth.jsonl`,
 `score.json` or `stress.json`; their presence or contents do not by themselves
 prove acceptance.
 
+Start with `--days 1`. The default 90-day run can take hours: the clock
+preserves Drip's two-minute mailbox polls so it won't skip incoming replies.
+
 Rules mode uses scripted actors and a scripted Worker search, not a learned
 model or proof that Drip can complete a placement.
 
@@ -55,10 +58,13 @@ model or proof that Drip can complete a placement.
 Use `up` first so you can attach a **preloaded** model server before the
 simulation starts. Its image must include the weights and serve the model IDs
 requested by the Worker and actors on port 8080 (`/v1/chat/completions` and,
-for Anthropic requests, `/v1/messages`). Host loopback is not reachable.
+for Anthropic requests, `/v1/messages`). The server must map the `world`
+alias for simulated people and the pinned Worker's provider model IDs to
+local weights. DripWorld does not rewrite those IDs or translate protocols.
+Host loopback is not reachable.
 
 ```sh
-node cli.ts up --mode ai --model-url http://127.0.0.1:8080/v1
+node cli.ts up --mode ai --days 1 --model-url http://127.0.0.1:8080/v1
 project=dripworld-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
 service() { docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1"; }
 docker run -d --pull=never --network "container:$(service postgres)" --name dw-local-model "${MODEL_IMAGE:?set MODEL_IMAGE}"

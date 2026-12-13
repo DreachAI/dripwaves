@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Routes, RunConfig, SandboxKeys, Scenario, StressOptions, World, WorldPorts } from "../contract.ts";
 import type { Browse, Stats } from "../browser/contract.ts";
+import type { deskOf } from "../cli.ts";
 import { validateKeys } from "../boot/keys.ts";
 import { routes, startGateway } from "../world/gateway.ts";
 import { model } from "../world/providers/model.ts";
@@ -63,12 +64,14 @@ async function main(): Promise<void> {
   const { createWorld } = await import("../world/main.ts");
   const options = process.argv[2] === "stress" ? JSON.parse(process.argv[3]) as StressOptions : undefined;
   const browse = process.argv[2] === "browse" ? JSON.parse(await readFile("/run/dw/browse.json", "utf8")) as Browse : undefined;
+  const desk = process.argv[2] === "desk" ? JSON.parse(await readFile("/run/dw/desk-options.json", "utf8")) as ReturnType<typeof deskOf> : undefined;
+  if (desk && config.mode !== "rules") throw new Error("desk requires rules mode");
   const generated = generate(config.seed, config.epoch, config.days);
   const scenario = options ? stressScenario(generated, options.chaos) : generated;
   await writeFile("/run/dw/scenario.json", JSON.stringify(scenario, null, 2) + "\n");
   await seedDripdata(config, scenario);
   const world = await createWorld(config, scenario, keys);
-  const gateway = await startGateway(config, keys, world.ports, browse?.seat === "human" ? humanRoutes() : routes);
+  const gateway = await startGateway(config, keys, world.ports, desk || browse?.seat === "human" ? humanRoutes() : routes);
   world.attachGateway(gateway);
   let driverOwnsStop = false;
   try {
@@ -80,7 +83,22 @@ async function main(): Promise<void> {
       await writeFile("/run/dw/stress.json", JSON.stringify(report, null, 2) + "\n");
       return;
     }
-    if (browse) {
+    if (desk) {
+      const { deskStaff, door, mintAt } = await import("../world/teammates.ts");
+      const { web } = await import("../world/providers/web.ts");
+      const { runDesk } = await import("../desk/run.ts");
+      const leads = deskStaff(world.ports, desk.leads);
+      driverOwnsStop = true;
+      const report = await stressWorld(world, (quit) => {
+        const signal = AbortSignal.any([quit, AbortSignal.timeout(120_000)]);
+        return runDesk(leads, {
+          door: door(config.publicUrl, keys.teammateKeys[1], signal),
+          mint: mintAt(world.ports),
+          web: (req) => web(req, "search.test", world.ports),
+        }, { model: desk.model }, signal);
+      }, "desk");
+      await writeFile("/run/dw/desk.json", JSON.stringify(report, null, 2) + "\n");
+    } else if (browse) {
       const { browserStaff } = await import("../world/teammates.ts");
       const { drive } = await import("../browser/loop.ts");
       const stats = liveStats(world.ports);

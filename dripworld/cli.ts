@@ -64,6 +64,13 @@ export function browseOf(options: Record<string, string>): Browse {
   return { seat, driver, goal, steps: integer(options.steps, 40, "steps"), seconds };
 }
 
+export function deskOf(options: Record<string, string>) {
+  const leads = integer(options.leads, 1, "leads");
+  if (leads > 5) throw new Error("invalid leads");
+  if (options.model !== undefined && !options.model.trim()) throw new Error("invalid model");
+  return { leads, model: options.model?.trim() ?? null };
+}
+
 export function configOf(options: Record<string, string>, stress = false, browser = false): RunConfig {
   const mode = options.mode ?? "rules";
   if (mode !== "rules" && mode !== "ai") throw new Error("invalid mode");
@@ -105,7 +112,7 @@ export async function browserFiles(dir: string, config: RunConfig, browse?: Brow
   publish("browse.json", JSON.stringify(browse) + "\n");
 }
 
-async function up(options: Record<string, string>, stress: boolean, browse?: Browse): Promise<void> {
+async function up(options: Record<string, string>, stress: boolean, browse?: Browse, desk?: ReturnType<typeof deskOf>): Promise<void> {
   const config = configOf(options, stress, !!browse);
   const keys = mintKeys();
   validateKeys(keys, childEnv);
@@ -125,6 +132,7 @@ async function up(options: Record<string, string>, stress: boolean, browse?: Bro
   writeFileSync(resolve(run, "keys.json"), JSON.stringify(keys), { mode: 0o600 });
   writeFileSync(resolve(run, "keys.env"), Object.entries(keys.env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
   writeFileSync(resolve(run, "config.json"), JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  if (desk) writeFileSync(resolve(run, "desk-options.json"), JSON.stringify(desk) + "\n", { mode: 0o600 });
   const archive = resolve(run, "source.tar");
   command("git", ["-C", source, "archive", "--format=tar", `--output=${archive}`, sha]);
   command("tar", ["-xf", archive, "-C", resolve(run, "source")]);
@@ -136,7 +144,8 @@ async function up(options: Record<string, string>, stress: boolean, browse?: Bro
   await browserFiles(run, config, browse);
   command("docker", ["build", "-f", resolve(run, "source/infra/azure/Dockerfile"), "-t", `${project}-base`, resolve(run, "source")]);
   const baseId = command("docker", ["image", "inspect", "--format", "{{.Id}}", `${project}-base`], true);
-  command("docker", ["build", "--pull=false", "-f", "image/Dockerfile", "--build-arg", `BASE_IMAGE=${project}-base`, "-t", `${project}-app`, "."]);
+  command("docker", ["build", "--pull=false", "-f", "image/Dockerfile", "--build-arg", `BASE_IMAGE=${project}-base`,
+    "--build-arg", `BROWSER=${!!browse}`, "-t", `${project}-app`, "."]);
   command("docker", ["build", "-f", "image/Dockerfile.postgres", "-t", `${project}-postgres`, "."]);
   const imageId = command("docker", ["image", "inspect", "--format", "{{.Id}}", `${project}-app`], true);
   writeFileSync(resolve(run, "image.json"), JSON.stringify({ sha, baseId, imageId }, null, 2) + "\n", { mode: 0o600 });
@@ -163,11 +172,13 @@ export async function main(args: string[]): Promise<void> {
     return;
   }
   const stress = action === "stress";
-  if (!["up", "run", "browse", "stress"].includes(action ?? "")) throw new Error("expected up, down, run, browse or stress dialer");
+  if (!["up", "run", "browse", "stress", "desk"].includes(action ?? "")) throw new Error("expected up, down, run, browse, desk or stress dialer");
   if (stress && rest.shift() !== "dialer") throw new Error("expected stress dialer");
   const options = flags(rest);
   const browser = action === "browse" || (action === "up" && options.driver !== undefined);
-  const allowed = ["source", "seed", "epoch", "days", "mode", "model-url", ...(stress ? ["reps", "lines", "calls", "chaos"] : []),
+  const desk = action === "desk" || (action === "up" && (options.leads !== undefined || options.model !== undefined));
+  const allowed = desk ? ["source", "seed", "leads", "model"] :
+    ["source", "seed", "epoch", "days", "mode", "model-url", ...(stress ? ["reps", "lines", "calls", "chaos"] : []),
     ...(browser ? ["driver", "seat", "goal", "steps", "seconds"] : [])];
   for (const name of Object.keys(options)) if (!allowed.includes(name)) throw new Error(`unknown option: ${name}`);
   let stressOptions: StressOptions | undefined;
@@ -177,7 +188,7 @@ export async function main(args: string[]): Promise<void> {
     stressOptions = { reps: integer(options.reps, 3, "reps"), lines: integer(options.lines, 5, "lines"),
       calls: integer(options.calls, 2000, "calls"), chaos };
   }
-  await up(options, stress, browser ? browseOf(options) : undefined);
+  await up(options, stress, browser ? browseOf(options) : undefined, desk ? deskOf(options) : undefined);
   if (action !== "up") {
     const keys = JSON.parse(readFileSync(resolve(run, "keys.json"), "utf8")) as SandboxKeys;
     validateKeys(keys, childEnv);

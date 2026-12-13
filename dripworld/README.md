@@ -5,6 +5,22 @@ v2 source. `browse` exercises the web UI through screenshots and input.
 `run` simulates teammates without a browser; `stress dialer` targets the
 dialer lane. Neither is a browser benchmark.
 
+## Low-cost referral triage
+
+With the sandbox prerequisites below and `DRIP_SOURCE` set, run
+`node cli.ts desk --seed 1 --leads 1` from `dripworld/`, then `node cli.ts down`.
+Desk reads 1–5 timed staff tips against published pages and uses the recruiter’s
+MCP permissions to save matched contacts or candidates and source notes. It
+doesn't send outreach, launch Chromium or call a model by default. This is a
+scripted baseline, not a browser score or a claim that a company is hiring.
+
+For optional text triage, stage `node cli.ts up --leads 5 --model NAME`, attach
+a local chat-completions server on port 8080 as in Local vision below, then run
+`docker exec "$(service world)" node /dw/image/run.ts desk`. Each matched lead
+gets at most one save/skip decision. Inspect `run/desk.json` for calls, token
+usage, outcomes and elapsed time excluding stack startup. Unknown costs are
+null; `score.json` is separate. Remove the sidecar before `down`.
+
 ## Browse in a fresh sandbox
 
 Use a disposable Daytona sandbox with Node 24, npm, Git, Docker with Compose

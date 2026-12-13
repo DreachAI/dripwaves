@@ -68,13 +68,15 @@ function accountOf(node: unknown, email: string): string | undefined {
   return Object.values(row).map((one) => accountOf(one, email)).find(Boolean);
 }
 
-function door(publicUrl: string, key: string) {
+export function door(publicUrl: string, key: string, signal?: AbortSignal) {
   let n = 0;
   return async (tool: "search" | "read" | "act", args: object): Promise<Told> => {
     n += 1;
     try {
       const response = await fetch(`${publicUrl}/mcp`, {
         method: "POST",
+        signal,
+        redirect: "error",
         headers: {
           accept: "application/json, text/event-stream",
           "content-type": "application/json",
@@ -91,6 +93,7 @@ function door(publicUrl: string, key: string) {
       const body = JSON.parse(result.content[0].text);
       return { ok: !result.isError, reason: result.isError ? String(body.reason ?? body.status ?? "error") : null, body };
     } catch {
+      signal?.throwIfAborted();
       return { ok: false, reason: "unreachable", body: {} };
     }
   };
@@ -110,22 +113,25 @@ function ledgerPosted(world: WorldPorts, ref: Referral) {
   world.ledger({ kind: "referral", data: { phase: "posted", referralId: ref.id, address: ref.hint.email ?? ref.hint.phone ?? null } });
 }
 
-// Verify every seeded row through /mcp and hire the Worker once when none exists.
-async function connect(config: RunConfig, scenario: Scenario, keys: SandboxKeys, world: WorldPorts) {
-  const members: Member[] = scenario.agency.teammates.map((teammate, n) => ({ teammate, key: keys.teammateKeys[n] ?? "" }));
-  const [owner, recruiter, staff] = members as [Member, Member, Member];
-  const doors = new Map(members.map((member) => [member, door(config.publicUrl, member.key)]));
-  let workspace = "";
-
-  // A uuid v7 at the world's now with bits from the label: replayable, and accepted by a clock-checked press id.
-  const mint = (label: string) => {
-    const bytes = createHash("sha256").update(JSON.stringify([scenario.seed, "teammates", label])).digest().subarray(0, 16);
+// A uuid v7 at the world's now with bits from the label: replayable, and accepted by a clock-checked press id.
+export function mintAt(world: WorldPorts) {
+  return (label: string) => {
+    const bytes = createHash("sha256").update(JSON.stringify([world.scenario.seed, "teammates", label])).digest().subarray(0, 16);
     bytes.writeUIntBE(world.now().getTime(), 0, 6);
     bytes.writeUInt8((bytes.readUInt8(6) & 0x0f) | 0x70, 6);
     bytes.writeUInt8((bytes.readUInt8(8) & 0x3f) | 0x80, 8);
     const hex = bytes.toString("hex");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   };
+}
+
+// Verify every seeded row through /mcp and hire the Worker once when none exists.
+async function connect(config: RunConfig, scenario: Scenario, keys: SandboxKeys, world: WorldPorts) {
+  const members: Member[] = scenario.agency.teammates.map((teammate, n) => ({ teammate, key: keys.teammateKeys[n] ?? "" }));
+  const [owner, recruiter, staff] = members as [Member, Member, Member];
+  const doors = new Map(members.map((member) => [member, door(config.publicUrl, member.key)]));
+  let workspace = "";
+  const mint = mintAt(world);
 
   // Every change is ledgered with its answer; a failed read is too. No ids: the ledger stays replayable.
   const call = async (member: Member, tool: "read" | "act", name: string, input: object, probe = false) => {
@@ -319,6 +325,26 @@ export const startTeammates: StartTeammates = async (config, scenario, keys, wor
   watchStages();
 };
 
+function timedStaff(scenario: Scenario) {
+  const byId = new Map(scenario.agency.teammates.map((member) => [member.id, member]));
+  return scenario.referrals.filter((ref): ref is Referral & { at: string } => {
+    if (!byId.has(ref.from) || !byId.has(ref.to)) throw new Error(`referral ${ref.id} names an unknown teammate`);
+    return typeof ref.at === "string" && byId.get(ref.from)?.role === "staff" && byId.get(ref.to)?.role === "recruiter";
+  }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+export function deskStaff(world: WorldPorts, count: number) {
+  const { scenario } = world;
+  return timedStaff(scenario).slice(0, count).map((ref) => {
+    world.ledger({ kind: "referral", data: { phase: "generated", referral: ref } });
+    ledgerPosted(world, ref);
+    if (Date.parse(ref.at) > world.now().getTime()) {
+      world.ledger({ kind: "provider", data: { provider: "desk_staff", op: "referral.accelerated", referralId: ref.id, scheduledAt: ref.at } });
+    }
+    return { line: referralLine(ref, scenario.agency.teammates), hint: ref.hint, kind: ref.kind };
+  });
+}
+
 // Browser-seat staff feed: exposes public referral lines without MCP asks, approval sweeps, dialer
 // rounds or stage listeners (no onStage, so the world follows real time and never jumps the clock).
 // Releases at most one day-one staff->recruiter referral immediately for short real-time demos,
@@ -330,25 +356,11 @@ export async function browserStaff(
   world: WorldPorts,
   seat: Browse["seat"],
 ): Promise<string[]> {
-  const byId = new Map(scenario.agency.teammates.map((member) => [member.id, member]));
-  for (const ref of scenario.referrals) {
-    if (!byId.has(ref.from) || !byId.has(ref.to)) throw new Error(`referral ${ref.id} names an unknown teammate`);
-  }
+  const dayOneEnd = Date.parse(scenario.epoch) + DAY;
+  const immediate = timedStaff(scenario).find((ref) => Date.parse(ref.at) < dayOneEnd);
   if (seat === "worker") await connect(config, scenario, keys, world);
 
   const lines: string[] = [];
-  const dayOneEnd = Date.parse(scenario.epoch) + DAY;
-  let immediate: Referral | undefined;
-  let immediateAt = Infinity;
-  for (const ref of scenario.referrals) {
-    if (typeof ref.at !== "string") continue;
-    if (byId.get(ref.from)?.role !== "staff" || byId.get(ref.to)?.role !== "recruiter") continue;
-    const at = Date.parse(ref.at);
-    if (at < dayOneEnd && at < immediateAt) {
-      immediate = ref;
-      immediateAt = at;
-    }
-  }
 
   const release = (ref: Referral, accelerated = false) => {
     lines.push(referralLine(ref, scenario.agency.teammates));
@@ -365,7 +377,7 @@ export async function browserStaff(
       world.schedule(iso(Math.max(Date.parse(ref.at), world.now().getTime())), () => release(ref));
     }
   }
-  if (immediate) release(immediate, immediateAt > world.now().getTime());
+  if (immediate) release(immediate, Date.parse(immediate.at) > world.now().getTime());
 
   return lines;
 }

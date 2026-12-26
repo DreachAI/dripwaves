@@ -51,19 +51,28 @@ async function jump(w: World, ms: number) {
   for (const at of [sql.clock, sql.stamp]) assert(Math.abs(at.getTime() - app.getTime()) < 2_000, "clocks disagree");
 }
 
-/** Sends one press twice. The second may be answered or refused, but must change no row. */
+const TABLES = ["application", "placement", "hours", "invoice", "line", "paycheck", "payment", "change", "run"];
+const SNAPSHOT = TABLES.map(
+  (name) => `select '${name}' as name, count(*)::int as rows,
+    md5(string_agg(to_jsonb(t)::text, '' order by id)) as content from ${name} t`,
+).join(" union all ");
+
+/** Sends one press twice. The second must get the same answer and change no row. */
 async function twice(w: World, want: string, press: () => Promise<string>) {
-  const rows = () =>
-    Promise.all(
-      ["application", "placement", "hours", "invoice", "line", "paycheck", "payment", "change", "run"].map(
-        (table) => w.admin`select ${table} as name, count(*)::int as rows,
-          md5(string_agg(to_jsonb(t)::text, '' order by id)) as content from ${w.admin(table)} t`,
-      ),
-    );
   expect(await press()).toBe(want);
-  const before = await rows();
-  await press();
-  check(`${want}, sent twice`, await rows(), before);
+  const before = await w.admin.unsafe(SNAPSHOT);
+  check(`${want}, sent twice`, [await press(), await w.admin.unsafe(SNAPSHOT)], [want, before]);
+}
+
+/** Issues the one paycheck the pay run must offer, and returns its pay date. */
+async function payWeek(w: World, target: { companyId: string; weekEnding: string }, gross: string) {
+  const { issue, held, checks, findings } = await w.plan(payRun, target, STEVE);
+  const quoted = { gross: checks.map((row) => row.grossUsd), held, findings };
+  check("quoted pay, no meal premium or other finding", quoted, { gross: [gross], held: [], findings: [] });
+  assert(issue);
+  const ask = { changeId: id(w.clock.now()), ...issue };
+  await twice(w, "issued", () => w.word(issuePaychecks, ask, STEVE));
+  return issue.payDate;
 }
 
 const ZONES = { PA: "America/New_York", CA: "America/Los_Angeles" };
@@ -108,9 +117,6 @@ test("case 1: a PA week of 45 hours is paid, billed, taxed on retry, part collec
 
   const zone = ZONES.PA;
   await setWeek(w, zone);
-  const accounts = { receivable_account: "AR", revenue_account: "Revenue", tax_account: "Tax", cash_account: "Cash" };
-  await w.admin`update workspace set data = jsonb_set(data, '{backoffice}', data->'backoffice' || ${w.admin.json(accounts)})
-    where id = ${w.workspaceId}`;
   const [companyId, weekEnding] = [CAST.COMPANY, lastWeek(w.clock.now(), zone, "sunday")];
   const personId = await w.seed.person({ name: "Pat Example" });
   await W.seedEmployment(w, personId, { payroll: W.PAYROLL }, { hiredOn: W.d(w, -30) });
@@ -121,29 +127,27 @@ test("case 1: a PA week of 45 hours is paid, billed, taxed on retry, part collec
   const punches = weekDays(weekEnding)
     .slice(0, 5)
     .map((date) => ({ ...shift, date, changeId: press() }));
-  const clock = async () => {
-    for (const typed of punches) expect(await w.linkWord(punch, typed, worker)).toBe("recorded");
-  };
-  await clock();
+  for (const typed of punches) await twice(w, "recorded", () => w.linkWord(punch, typed, worker));
   const contactId = await w.seed.person({ companyId, kind: "contact", name: "Approver" });
   const { url } = await w.plan(ats["ats.share_portal"], { id: press(), contactId }, STEVE);
   const client = { id: contactId, hash: digest(url?.split(".").at(-1) ?? "") };
   const approvals = [{ jobId, applicationId, weekEnding, revisionId: punches[4]?.changeId }];
-  const approve = () => w.linkWord(links["ats.portal_approve"], { approvals, question: null }, client);
-  expect(await approve()).toBe("approved");
+  const approval = { approvals, question: null };
+  await twice(w, "approved", () => w.linkWord(links["ats.portal_approve"], approval, client));
   const approved = await w.plan(hours, { applicationId, weekEnding }, STEVE);
   const worked = expect.objectContaining({ state: "approved", regular: "40", overtime: "5", total: "45" });
   check("hours", approved, expect.objectContaining({ hours: [worked] }));
 
   const invoicedOn = W.d(w, 0);
   const billAsk = { ...(await W.ask(w, companyId, weekEnding)), changeId: press() };
-  const bill = () => w.plan(issueInvoice, billAsk, STEVE);
-  const { invoiceId } = await bill();
-  const { issue, held } = await w.plan(payRun, { companyId, weekEnding }, STEVE);
-  assert(issue, JSON.stringify(held));
-  const payAsk = { changeId: press(), ...issue };
-  const pay = () => w.plan(issuePaychecks, payAsk, STEVE);
-  const { paycheckIds } = await pay();
+  await twice(w, "issued", () => w.word(issueInvoice, billAsk, STEVE));
+  const { invoiceId } = await w.plan(issueInvoice, billAsk, STEVE);
+  const payDate = await payWeek(w, { companyId, weekEnding }, "1425.00");
+  const suta_rates = { [w.workspaceId]: { [payDate.slice(0, 4)]: { PA: "3.1" } } };
+  const accounts = { receivable_account: "AR", revenue_account: "Revenue", tax_account: "Tax", cash_account: "Cash" };
+  const settings = w.admin.json({ ...accounts, suta_rates });
+  await w.admin`update workspace set data = jsonb_set(data, '{backoffice}', data->'backoffice' || ${settings})
+    where id = ${w.workspaceId}`;
 
   const books = async () => {
     const billed = await w.admin`select code, (data->>'quantity')::float8 as hours, amount::numeric(12,2) as usd
@@ -180,13 +184,6 @@ test("case 1: a PA week of 45 hours is paid, billed, taxed on retry, part collec
     payments: null,
   };
   check("paid and billed", await books(), week);
-  await clock();
-  expect([await approve(), (await bill()).invoiceId, (await pay()).paycheckIds]).toEqual([
-    "approved",
-    invoiceId,
-    paycheckIds,
-  ]);
-  check("paid and billed, replayed", await books(), week);
 
   const taxCalls = async (label: string, wait: number, want: number) => {
     if (wait > 0) await jump(w, wait);
@@ -208,10 +205,8 @@ test("case 1: a PA week of 45 hours is paid, billed, taxed on retry, part collec
   const paidOn = W.d(w, 0);
   const receiptAsk = { changeId: press(), invoiceId, amountUsd: "1000.00", paidOn };
   const partPaid = { ...taxed, owed: ["1137.50"], payments: ["allocation 1000.00", "receipt 1000.00"] };
-  for (const label of ["receipt", "receipt, replayed"]) {
-    expect(await w.word(issueInvoice, receiptAsk, STEVE)).toBe("issued");
-    check(label, await books(), partPaid);
-  }
+  await twice(w, "issued", () => w.word(issueInvoice, receiptAsk, STEVE));
+  check("receipt", await books(), partPaid);
 
   const { plain } = await w.plan(exportAccounting, { fromDay: invoicedOn, throughDay: paidOn }, STEVE);
   const file = csvText(plain).slice(1).replaceAll('"', "").split("\r\n");
@@ -233,50 +228,73 @@ test("case 1: a PA week of 45 hours is paid, billed, taxed on retry, part collec
   console.log("KEN_DONE case 1");
 });
 
+/** A document's total, then its hours and the rate each was priced at, lowest rate first. Premiums and bonuses are the rest. */
+type Document = readonly [total: string, ...hours: (readonly [hours: number, rate: number])[]];
 interface Case {
   readonly state: "PA" | "CA";
   readonly work: readonly { pay: number; bill: number; days: readonly number[] }[]; // one client each, Monday first
-  readonly gross: readonly string[];
-  readonly invoices?: readonly string[];
+  readonly paid: readonly Document[];
+  readonly billed?: readonly Document[]; // one per client
   readonly bonus?: string;
-  readonly late?: readonly number[]; // the whole week again, corrected after it was paid
+  readonly late?: number; // hours added on Saturday, after the week was paid
   readonly contractor?: true;
 }
 const CASES: Readonly<Record<number, Case>> = {
-  2: { state: "CA", work: [{ pay: 40, bill: 60, days: [10, 8, 8, 8, 8] }], gross: ["1720.00"], invoices: ["2580.00"] },
-  3: { state: "CA", work: [{ pay: 20, bill: 30, days: [13] }], gross: ["320.00"], invoices: ["480.00"] },
+  2: {
+    state: "CA",
+    work: [{ pay: 40, bill: 60, days: [10, 8, 8, 8, 8] }],
+    paid: [["1720.00", [40, 40], [2, 60]]],
+    billed: [["2580.00", [40, 60], [2, 90]]],
+  },
+  3: {
+    state: "CA",
+    work: [{ pay: 20, bill: 30, days: [13] }],
+    paid: [["320.00", [8, 20], [4, 30], [1, 40]]],
+    billed: [["480.00", [8, 30], [4, 45], [1, 60]]],
+  },
   4: {
     state: "PA",
     work: [
       { pay: 20, bill: 30, days: [8, 8, 8, 1] },
       { pay: 30, bill: 45, days: [0, 0, 0, 7, 8, 5] },
     ],
-    gross: ["1161.11"],
-    invoices: ["750.00", "900.00"],
+    paid: [["1161.11", [25, 20], [20, 30]]],
+    billed: [
+      ["750.00", [25, 30]],
+      ["900.00", [20, 45]],
+    ],
   },
   5: {
     state: "PA",
     work: [{ pay: 20, bill: 30, days: [9, 9, 9, 9, 9] }],
     bonus: "100",
-    gross: ["1055.56"],
-    invoices: ["1425.00"],
+    paid: [["1055.56", [40, 20], [5, 30]]],
+    billed: [["1425.00", [40, 30], [5, 45]]],
   },
   6: {
     state: "PA",
     work: [{ pay: 25, bill: 40, days: [8, 8, 8, 8, 8] }],
-    late: [8, 8, 8, 8, 8, 4],
-    gross: ["1000.00", "150.00"],
+    late: 4,
+    paid: [
+      ["1000.00", [40, 25]],
+      ["150.00", [4, 37.5]],
+    ],
   },
-  7: { state: "PA", work: [{ pay: 50, bill: 75, days: [9, 9, 9, 9, 9] }], contractor: true, gross: ["2250.00"] },
+  7: {
+    state: "PA",
+    work: [{ pay: 50, bill: 75, days: [9, 9, 9, 9, 9] }],
+    contractor: true,
+    paid: [["2250.00", [45, 50]]],
+  },
   9: {
     state: "CA",
     work: [{ pay: 20, bill: 30, days: [6, 6, 6, 6, 6, 6, 9] }],
-    gross: ["1000.00"],
-    invoices: ["1500.00"],
+    paid: [["1000.00", [36, 20], [8, 30], [1, 40]]],
+    billed: [["1500.00", [36, 30], [8, 45], [1, 60]]],
   },
 };
 
-for (const [n, { state, work, gross, invoices: billed, bonus, late, contractor }] of Object.entries(CASES))
+for (const [n, { state, work, paid, billed = [], bonus, late = 0, contractor }] of Object.entries(CASES))
   test(`case ${n}: worked, approved, billed and paid`, async () => {
     const w = await W.open();
     const press = () => id(w.clock.now());
@@ -317,14 +335,14 @@ for (const [n, { state, work, gross, invoices: billed, bonus, late, contractor }
       }
     }
 
-    const record = async (job: (typeof jobs)[number], days: readonly number[], more: object) => {
-      const week = {
-        previousId: job.revisionId,
-        weekEnding,
-        days: weekDays(weekEnding).map((_, i) => `${days[i] ?? 0}`),
-      };
+    /** Saves the week again from the hours the product holds, with more hours on Saturday or a bonus. */
+    const record = async (job: (typeof jobs)[number], saturday: number, more: object) => {
+      const card = await w.plan(hours, { applicationId: job.worker.id, weekEnding }, STEVE);
+      assert("hoursEntry" in card);
+      const days = card.hoursEntry.days.map(({ total }, i) => (i === 5 ? `${Number(total) + saturday}` : total));
+      const week = { previousId: job.revisionId, weekEnding, days, ...more };
       job.revisionId = press();
-      const ask = { applicationId: job.worker.id, changeId: job.revisionId, hours: { ...week, ...more } };
+      const ask = { applicationId: job.worker.id, changeId: job.revisionId, hours: week };
       await twice(w, "recorded", () => w.word(recordHours, ask, STEVE));
     };
     const approve = async () => {
@@ -332,47 +350,61 @@ for (const [n, { state, work, gross, invoices: billed, bonus, late, contractor }
       const ask = { changeId: press(), weekEnding, approvals };
       await twice(w, "recorded", () => w.word(approveHours, ask, STEVE));
     };
-    const payTarget = { companyId: jobs[0]?.companyId, weekEnding };
-    const pay = async () => {
-      const { issue, held, findings } = await w.plan(payRun, payTarget, STEVE);
-      assert(issue, JSON.stringify(held));
-      check("no meal premium or other finding", findings, []);
-      const ask = { changeId: press(), ...issue };
-      await twice(w, "issued", () => w.word(issuePaychecks, ask, STEVE));
-    };
+    const payTarget = { companyId: jobs[0]?.companyId ?? "", weekEnding };
+    const pay = (check: number) => payWeek(w, payTarget, paid[check]?.[0] ?? "");
 
     await goTo(7);
-    if (bonus) for (const job of jobs) await record(job, job.days, { adjustments: [{ kind: "bonus", amount: bonus }] });
+    if (bonus) for (const job of jobs) await record(job, 0, { adjustments: [{ kind: "bonus", amount: bonus }] });
     await approve();
-    for (const { companyId } of billed ? jobs : []) {
+    for (const { companyId } of billed.length > 0 ? jobs : []) {
       const ask = { ...(await W.ask(w, companyId, weekEnding)), changeId: press() };
       await twice(w, "issued", () => w.word(issueInvoice, ask, STEVE));
     }
-    await pay();
+    await pay(0);
     if (late) {
+      const checks = () => w.admin`select to_jsonb(p) as paycheck, (select jsonb_agg(to_jsonb(l) order by l.id)
+        from line l where l.paycheck_id = p.id) as lines from paycheck p order by id`;
+      const [first] = await checks();
       await goTo(8);
       for (const job of jobs) await record(job, late, {});
       await approve();
-      await pay();
+      await pay(1);
+      check("first check and its lines, after the correction", (await checks())[0], first);
     }
 
-    const total = (late ?? work.flatMap(({ days }) => days)).reduce((sum, hours) => sum + hours, 0);
-    const [books] = await w.admin`select
-      (select array_agg(gross::numeric(12,2)::text order by id) from paycheck) as gross,
-      (select array_agg(total::numeric(12,2)::text order by id) from invoice) as invoices,
-      (select sum(quantity)::float8 from hours where status = 'submitted' and pay_status = 'approved') as approved,
-      (select sum((data->>'quantity')::numeric)::float8 from line
-        where paycheck_id is not null and code in ('regular', 'overtime', 'itemized_overtime')) as paid,
-      (select sum((data->>'quantity')::numeric)::float8 from line where invoice_id is not null) as billed`;
-    const billing = { invoices: billed ?? null, billed: billed ? total : null };
-    check("money and hours", books, { gross, approved: total, paid: total, ...billing });
+    const documents = await w.admin<
+      { client: string | null; hours: number[][] }[]
+    >`select client, total::numeric(12,2)::text as total,
+        (select sum(amount)::numeric(12,2)::text from line where d.id in (paycheck_id, invoice_id)) as lines,
+        (select jsonb_agg(jsonb_build_array(hours, rate, usd) order by rate) from (
+          select sum((data->>'quantity')::numeric) as hours, rate, sum(amount) as usd
+          from line, lateral (select coalesce(data->>'charge', data->>'pay')::numeric
+            * coalesce(data->>'multiple', '1')::numeric as rate) r
+          where d.id in (paycheck_id, invoice_id) and code in ('regular', 'overtime', 'itemized_overtime')
+          group by rate) h) as hours
+      from (select id, null as client, gross as total from paycheck
+        union all select id, company_id::text, total from invoice) d order by client is not null, id`;
+    const saved = ([total, ...rates]: Document, client: string | null) => {
+      return { client, total, lines: total, hours: rates.map(([hours, rate]) => [hours, rate, hours * rate]) };
+    };
+    check("saved paychecks and invoices, their lines and clients", documents, [
+      ...paid.map((document) => saved(document, null)),
+      ...billed.map((document, i) => saved(document, jobs[i]?.companyId ?? "")),
+    ]);
+    const [approved] = await w.admin`select sum(quantity)::float8 as hours from hours
+      where status = 'submitted' and pay_status = 'approved'`;
+    const sum = (rows: typeof documents) => rows.flatMap((row) => row.hours).reduce((all, [n = 0]) => all + n, 0);
+    const invoiced = documents.filter((row) => row.client);
+    const got = [approved?.hours, sum(documents.filter((row) => !row.client)), sum(invoiced)];
+    const total = work.flatMap(({ days }) => days).reduce((all, hours) => all + hours, late);
+    check("approved, paid and billed hours", got, [total, total, billed.length > 0 ? total : 0]);
 
     if (contractor) {
       const vertex = W.mockVertex({ "": [] }); // "" is any other address
       await w.tick(0);
       const { paid } = await w.plan(payRun, payTarget, STEVE);
-      const got = paid.map((row) => [row.taxStatus, row.netUsd, row.lines.map((line) => [line.kind, line.amount])]);
-      check("no overtime or withholding", got, [["no_withholding", "2250.00", [["regular", "2250.00"]]]]);
+      const settled = paid.map((row) => [row.taxStatus, row.netUsd, row.lines.map((line) => [line.kind, line.amount])]);
+      check("no overtime or withholding", settled, [["no_withholding", "2250.00", [["regular", "2250.00"]]]]);
       check("no tax call", [vertex("POST /payroll/v2/paychecks-batch"), vertex("")], [0, 0]);
     }
     console.log(`KEN_DONE case ${n}`);

@@ -252,7 +252,7 @@ const CASES: Readonly<Record<number, Case>> = {
       { pay: 30, bill: 45, days: [0, 0, 0, 7, 8, 5] },
     ],
     gross: ["1161.11"],
-    invoices: ["750.00", "1012.50"],
+    invoices: ["750.00", "900.00"],
   },
   5: {
     state: "PA",

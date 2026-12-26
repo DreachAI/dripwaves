@@ -158,9 +158,9 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
     check(`tax calls ${label}`, vertex(batch), want);
   };
   await taxCalls("at once", 0, 1);
-  const [saved] = await w.admin<{ due_at: Date }[]>`select due_at from run where kind = 'pay_tax'`;
-  assert(saved);
-  check("saved tax retry, seconds away", (saved.due_at.getTime() - w.clock.now().getTime()) / 1000, 1800);
+  const [saved] = await w.admin<{ due_at: Date | null }[]>`select due_at from run where kind = 'pay_tax'`;
+  const wait = saved?.due_at && (saved.due_at.getTime() - w.clock.now().getTime()) / 1000;
+  check("saved tax retry, seconds away", wait, 1800);
   await taxCalls("after 29 minutes", 29 * MINUTE_MS, 1);
   check("waiting for tax", await books(), week);
   await taxCalls("after 30 minutes", MINUTE_MS, 2);

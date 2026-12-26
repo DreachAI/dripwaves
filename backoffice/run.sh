@@ -29,7 +29,9 @@ finish() {
     verdict=PASS code=0
   fi
   blocked=$(sed -n "s/^KEN_BLOCKED //p" "$OUT/run.log")
-  echo "$verdict${blocked:+ (BLOCKED: $blocked)} drip-v2=$SHA dripwaves=${SIM_SHA:-} ${SECONDS}s log=$OUT/run.log$left" | tee /dev/fd/3
+  verdict+="${blocked:+ (BLOCKED: $blocked)} drip-v2=$SHA dripwaves=${SIM_SHA:-} ${SECONDS}s log=$OUT/run.log$left"
+  echo "$verdict"
+  echo "$verdict" >&3
   exit $code
 }
 trap finish EXIT

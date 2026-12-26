@@ -17,15 +17,15 @@ finish() {
   rm -f "$OUT/src.tgz"
   if [[ $made ]]; then
     left=" box=$BOX STILL EXISTS, delete it by hand"
-    daytona delete "$BOX"
     for _ in {1..10}; do
+      daytona delete "$BOX"
       if [[ $(daytona info "$BOX" 2>&1) = *"Not Found"* ]]; then left= && break; fi
       sleep 3
     done
   fi
   if grep -q "^KEN_FAIL " "$OUT/run.log"; then
     verdict=FAIL code=1
-  elif [[ ! $left ]] && grep -qx "KEN_PASS $SHA" "$OUT/run.log"; then
+  elif [[ ! $left ]] && grep -qx KEN_DONE "$OUT/run.log" && grep -qx "KEN_PASS $SHA" "$OUT/run.log"; then
     verdict=PASS code=0
   fi
   blocked=$(sed -n "s/^KEN_BLOCKED //p" "$OUT/run.log")

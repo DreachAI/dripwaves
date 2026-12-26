@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { digest } from "@drip/base/contract";
+import { csvText, digest } from "@drip/base/contract";
 import { id } from "@drip/base/id";
 import { CAST, STEVE, type World } from "@drip/base/testkit/world";
 import { DAY_MS, MINUTE_MS } from "@drip/base/time";
@@ -32,8 +32,10 @@ async function jump(w: World, ms: number) {
   const busy = await w.count`pg_stat_activity
     where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle'`;
   assert.equal(busy, 0, "the clocks may only move while the database is idle");
+  const before = w.clock.now();
   w.clock.advance(ms);
   const app = w.clock.now();
+  assert.equal(app.getTime() - before.getTime(), ms, "the app clock did not move as asked");
   writeFileSync("/work/offset", `${(app.getTime() - Date.now()) / 1000}s`);
   const [sql] = await w.admin<{ clock: Date; stamp: Date }[]>`select clock_timestamp() as clock,
     uuid_extract_timestamp(uuidv7()) as stamp`;
@@ -48,7 +50,7 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
   const press = () => id(w.clock.now());
   const batch = "POST /payroll/v2/paychecks-batch";
   const busy = new Response(null, { status: 429, headers: { "retry-after": "1800" } });
-  const vertex = W.mockVertex({ [batch]: [busy, (request: Request) => W.calculate(request)] });
+  const vertex = W.mockVertex({ [batch]: [busy, (request: Request) => W.calculate(request)], "": [] }); // "" is any other address
 
   const zone = "America/New_York";
   const timeclock = {
@@ -99,7 +101,7 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
   const invoicedOn = W.d(w, 0);
   const billAsk = { ...(await W.ask(w, companyId, weekEnding)), changeId: press() };
   const bill = () => w.plan(issueInvoice, billAsk, STEVE);
-  const { invoiceId, lines } = await bill();
+  const { invoiceId } = await bill();
   const { issue, held } = await w.plan(payRun, { companyId, weekEnding }, STEVE);
   assert(issue, JSON.stringify(held));
   const payAsk = { changeId: press(), ...issue };
@@ -107,6 +109,12 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
   const { paycheckIds } = await pay();
 
   const books = async () => {
+    const billed = await w.admin`select code, (data->>'quantity')::float8 as hours, amount::numeric(12,2) as usd
+      from line where invoice_id is not null order by amount desc`;
+    check("saved invoice lines", billed, [
+      { code: "regular", hours: 40, usd: "1800.00" },
+      { code: "overtime", hours: 5, usd: "337.50" },
+    ]);
     const run = await w.plan(payRun, { companyId, weekEnding }, STEVE);
     const issued = await w.plan(invoices, { show: "issued" }, STEVE);
     const due = await w.plan(invoices, { weekEnding }, STEVE);
@@ -115,7 +123,6 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
       (select count(*)::int from paycheck) as paychecks,
       (select array_agg(kind || ' ' || amount::numeric(12,2) order by kind) from payment) as payments`;
     return {
-      billed: lines.map((line) => [line.kind, Number(line.quantity), line.amount]),
       invoiced: issued.rows.map((row) => row.amountUsd),
       paid: run.paid.map((row) => [row.grossUsd, row.taxStatus]),
       paidLines: run.paid.flatMap((row) => row.lines.map((line) => [line.kind, Number(line.quantity), line.amount])),
@@ -124,10 +131,6 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
     };
   };
   const week = {
-    billed: [
-      ["regular", 40, "1800.00"],
-      ["overtime", 5, "337.50"],
-    ],
     invoiced: ["2137.50"],
     paid: [["1425.00", "pending"]],
     paidLines: [
@@ -151,9 +154,13 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
   const taxCalls = async (label: string, wait: number, want: number) => {
     if (wait > 0) await jump(w, wait);
     await w.tick(0);
+    assert.equal(vertex(""), 0, "the app called an outside address this test does not fake");
     check(`tax calls ${label}`, vertex(batch), want);
   };
   await taxCalls("at once", 0, 1);
+  const [saved] = await w.admin<{ due_at: Date }[]>`select due_at from run where kind = 'pay_tax'`;
+  assert(saved);
+  check("saved tax retry, seconds away", (saved.due_at.getTime() - w.clock.now().getTime()) / 1000, 1800);
   await taxCalls("after 29 minutes", 29 * MINUTE_MS, 1);
   check("waiting for tax", await books(), week);
   await taxCalls("after 30 minutes", MINUTE_MS, 2);
@@ -169,19 +176,22 @@ test("a PA week of 45 hours is paid, billed, taxed on retry, part collected and 
     check(label, await books(), partPaid);
   }
 
-  const { entries } = await w.plan(exportAccounting, { fromDay: invoicedOn, throughDay: paidOn }, STEVE);
-  const posted = entries.map(({ date, postings }) => [
-    date,
-    ...postings.map((leg) => `${leg.account} ${leg.debitUsd ? `debit ${leg.debitUsd}` : `credit ${leg.creditUsd}`}`),
-  ]);
-  check("accounting export", posted, [
-    [invoicedOn, "AR debit 1800.00", "Revenue credit 1800.00"],
-    [invoicedOn, "AR debit 337.50", "Revenue credit 337.50"],
-    [paidOn, "Cash debit 1000.00", "AR credit 1000.00"],
+  const { plain } = await w.plan(exportAccounting, { fromDay: invoicedOn, throughDay: paidOn }, STEVE);
+  const file = csvText(plain).slice(1).replaceAll('"', "").split("\r\n");
+  const columns = file.map((row) => row.split(",").slice(0, 4).join());
+  check("accounting CSV", columns, [
+    "date,account,debit,credit",
+    `${invoicedOn},AR,1800.00,`,
+    `${invoicedOn},Revenue,,1800.00`,
+    `${invoicedOn},AR,337.50,`,
+    `${invoicedOn},Revenue,,337.50`,
+    `${paidOn},Cash,1000.00,`,
+    `${paidOn},AR,,1000.00`,
   ]);
 
   const reversal = await w.word(issueInvoice, { ...receiptAsk, changeId: press(), amountUsd: "-1000.00" }, STEVE);
   expect(reversal, "receipts can now be reversed: test it against expected.md").toBe("invalid_input");
   check("a refused reversal changes nothing", await books(), partPaid);
   console.log("KEN_BLOCKED receipt reversal");
+  console.log("KEN_DONE");
 });

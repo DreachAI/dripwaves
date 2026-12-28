@@ -1947,7 +1947,9 @@ export class Simulation {
         if (!offer?.sourceVersion) break;
         const seen = { ...target, personId, employerFein: offer.employerFein, sourceVersion: offer.sourceVersion };
         const choice = a.choice ?? "later_pay";
-        await this.plan(op, { ...seen, choice, ...(a.limit && { limitUsd: a.limit }), changeId: this.press() }, "edited", a.mode);
+        // The worker agreed in writing, on paper the office keeps.
+        const consent = { consentOn: this.today(), consentRef: "Fixture agreement", consentAttested: true };
+        await this.plan(op, { ...seen, choice, ...(a.limit && { limitUsd: a.limit }), ...(choice === "later_pay" && consent), changeId: this.press() }, "edited", a.mode);
         if (choice === "later_pay") {
           this.recoveries.set(a.worker, { sourceEnd: a.end, sourcePayDate: paid.payDate, limit: O.cents(must(a.limit, "recovery limit")), balance: amount });
         } else {
@@ -2056,7 +2058,7 @@ test(job.id, async () => {
   console.log("SIM_RESULT " + JSON.stringify({
     ...job, stamp: O.MOCKS, status: error ? "harness" : findings.length ? "fail" : "pass", error, findings, checked: sim?.checked ?? {},
     ...(job.workload.acts.some((a) => ["swarm", "branch", "heal"].includes(a.kind)) && sim ? { workload: { ...job.workload, acts: sim.trace }, sometimes: Object.fromEntries([...[...MANDATORY, ...WANTED].map((name) => [name, 0]), ...sim.milestones]),
-      always: ALWAYS, branchMinima: sim.branchMinima } : {}),
+      mandatory: MANDATORY, always: ALWAYS, branchMinima: sim.branchMinima } : {}),
     coverage: sim?.coverage ?? {}, metrics: sim?.metrics() ?? {}, clock: sim?.probes ?? [], mutationApplied,
     ceiling_only: sim?.ceilings ?? [], blocked: sim?.blockedActs ?? [],
     resources: { clientStatements: sim?.queryCount ?? 0, rssMaxKiB: process.resourceUsage().maxRSS, rssSampledBytes: sim?.peakSampledRss ?? 0 },

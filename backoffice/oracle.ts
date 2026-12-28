@@ -669,7 +669,7 @@ const surface = {
     operations: `aca_people add add_paper add_write_up advert_draft apply_call_stage approve_hours ask_interview_time
       backdoor_hires book_and_reply build_call_list call_list cards client_replies client_report close_board columns
       company_matches copy_recipients cv delete_note draft_advert draft_call_submittal draft_follow_up draft_hotlist
-      draft_hours_question draft_recipients draft_runner_up edit_card edit_job edit_jobs edit_recruiter_search
+      draft_hours_question draft_recipients draft_runner_up edit_card edit_job edit_jobs edit_pay edit_recruiter_search
       edit_step_words eeo_report end_client_jobs end_client_leads end_placement erase_person export_i9 fill find
       find_intent home_report hours idle_clients import_hours injury_claims job_from_call jobs mark_attendance
       mark_leads mark_submitted match match_run matches merge move new_hire newest offer_draft offer_shift

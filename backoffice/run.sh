@@ -209,11 +209,12 @@ if always:
               *["| {} {} | {} | {} |".format(k, always[k], checked.get(k, 0), broken.get(k, 0)) for k in sorted(always, key=lambda k: int(k[1:]))], ""]
     # A replay or one picked seed need not reach everything. A campaign must.
     floor = profile == "danger-room" and not cases
+    must = next((r["mandatory"] for r in results if r.get("mandatory")), [])
     lines += ["## SOMETIMES", "", "| Situation | Hits | Seeds that reached it |", "|---|---:|---:|"]
     for key, hits in sometimes.items():
         total = sum(hits.values())
         lines.append("| {} | {} | {}/{} |".format(key, total, sum(1 for n in hits.values() if n), len(hits)))
-        if floor and total == 0:
+        if floor and total == 0 and key in must:
             fail = True
             lines.append(f"| **{key} was never reached: the campaign fails** | 0 | |")
     lines.append("")

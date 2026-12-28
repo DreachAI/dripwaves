@@ -35,6 +35,7 @@ const reports: Record<ReportAct["of"], (s: Simulation, a: ReportAct) => Promise<
     const workers = new Set<string>();
     for (const end of new Set([...s.sheets.values()].map((x) => x.end))) for (const job of s.jobsByClient.get(client.id) ?? []) {
       const { work } = s.work(end, [job]);
+      // One worker a client in these cases, so one worker's tax is the invoice's tax.
       if (!work.length || s.invoiced.has(`${client.id}/${end}`)) continue;
       const price = O.billing(work, end, client.tax, client.paServiceFee ? "pa_service_fee" : "gross");
       hours = O.plus(hours, price.hours); ready += price.total; workers.add(job.worker);
@@ -124,7 +125,8 @@ const reports: Record<ReportAct["of"], (s: Simulation, a: ReportAct) => Promise<
   async "refund-room"(s, a) {
     const op = bo["backoffice.preview_payment"], { ar, unapplied } = O.receivables(s.movements.get(must(a.client, "client")) ?? []);
     const shown = await s.plan(op, { companyId: s.clients.get(a.client!), mode: "refund", amountUsd: "open" }, "shown");
-    s.check("I4", "previewed refund", [fixed(ar), fixed(unapplied), fixed(unapplied)],
+    // Credit covers what the client still owes before any of it goes back as cash.
+    s.check("I4", "previewed refund", [fixed(ar), fixed(unapplied), fixed(unapplied > ar ? unapplied - ar : 0n)],
       [shown.invoiceOwedUsd, shown.unappliedCreditUsd, shown.refundableCreditUsd].map((v) => fixed(O.cents(v))), opKey(op.name));
   },
   async "invoice-pdf"(s, a) {
@@ -175,8 +177,8 @@ const reports: Record<ReportAct["of"], (s: Simulation, a: ReportAct) => Promise<
     const locked = (s.checksByWorker.get(worker) ?? []).filter((c) => c.locked && !c.voided);
     const taxed = (c: { net: bigint; gross: bigint; withheld: bigint }) => c.gross - c.net - c.withheld;
     s.check("I12", `worker's stubs and year to date: ${worker}`, locked.map((c) => {
-      const year = s.registerModel(locked, c.payDate, "ytd");
-      return [c.id, fixed(c.gross), fixed(taxed(c)), fixed(c.net), fixed(year.gross), fixed(year.net)];
+      const year = O.payDateTotals(locked, c.payDate, "ytd"), open = c.opening?.day.slice(0, 4) === c.payDate.slice(0, 4) ? c.opening : undefined;
+      return [c.id, fixed(c.gross), fixed(taxed(c)), fixed(c.net), fixed(year.gross + (open?.gross ?? 0n)), fixed(year.net + (open?.net ?? 0n))];
     }).sort(), stubs.map((x) => [x.id, x.grossUsd, x.employeeTaxUsd, x.netUsd, x.ytdGrossUsd, x.ytdNetUsd]).sort(), opKey(op.name, "links"));
   },
   async "w4-copy"(s, a) {

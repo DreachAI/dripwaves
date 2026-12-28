@@ -80,7 +80,7 @@ shrink_job() {
     import { spawnSync } from "node:child_process";
     import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
     import { isDeepStrictEqual } from "node:util";
-    import { shrink } from "./wiring/test/sim/workload.ts";
+    import { focus, shrink } from "./wiring/test/sim/workload.ts";
     const [result, dir, port] = process.argv.slice(1);
     const load = (s) => JSON.parse(s.split("\n").find((l) => l.startsWith("SIM_RESULT ")).slice(11));
     const report = load(readFileSync(result, "utf8"));
@@ -112,7 +112,7 @@ shrink_job() {
       rmSync(log, { force: true });
       writeFileSync(file, JSON.stringify({ id: report.id, workload }));
       attempts += 1;
-      const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port], { timeout: 120_000 });
+      const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port], { timeout: 300_000 });
       const output = existsSync(log) ? readFileSync(log, "utf8") : String(child.stderr ?? child.error ?? "");
       if (child.status !== 0 || !output.split("\n").some((line) => line.startsWith("SIM_RESULT "))) {
         candidateError = `candidate ${attempts} exit ${child.status}, signal ${child.signal}: ${output.slice(-4000)}`;
@@ -147,21 +147,8 @@ shrink_job() {
         const prefix = { ...source, acts: source.acts.slice(0, f.step + 1) };
         if (await reproduces(prefix)) source = prefix;
       }
-      const worker = /: (worker-\d+)$/.exec(f.check)?.[1];
-      if (worker && attempts < limit) {
-        const jobs = source.jobs.filter((j) => j.worker === worker);
-        const ids = new Set(jobs.map((j) => j.id));
-        const acts = source.acts.flatMap((a) => {
-          if ("job" in a) return ids.has(a.job) ? [a] : [];
-          if (a.kind === "approve") {
-            const picked = a.jobs.filter((id) => ids.has(id));
-            return picked.length ? [{ ...a, jobs: picked }] : [];
-          }
-          return ["pay", "tax", "lock", "register"].includes(a.kind) ? [a] : [];
-        });
-        const solo = { ...source, jobs, workers: source.workers.filter((p) => p.id === worker), acts };
-        if (await reproduces(solo)) source = solo;
-      }
+      const solo = f.step >= 0 ? focus(source, f.step) : null;
+      if (solo && solo.acts.length < source.acts.length && await reproduces(solo)) source = solo;
       const minimal = await shrink(source, reproduces, () => attempts < limit);
       minima.push({ group, count, attempts: attempts - started, exhausted: attempts >= limit,
         workload: minimal.acts.length < report.workload.acts.length ? minimal : null });
@@ -183,13 +170,23 @@ for ((shard=0; shard<shards; shard++)); do
       job=${jobs[i]}
       name=$(basename "$job" .job.json)
       log=$scratch/$name.log
-      if ! run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))"; then
+      # The clock library reads its offset file inside PostgreSQL's signal handlers and now and then corrupts that
+      # process's heap. Only that exact crash is run again, once, and the first run's log lines are kept and counted.
+      crashed() { grep -qE '^(malloc|free|corrupted|double free)' "$log" && grep -q 'was terminated by signal 6: Aborted' "$log"; }
+      run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))" && ran=0 || ran=$?
+      if [[ $profile != scale && -e $log ]] && crashed; then
+        { printf 'SIM_CLOCK_LIBRARY_CRASH %s (run again)\n' "$name"; grep -E -A2 '^(malloc|free|corrupted|double free)' "$log" | cut -c1-300; } || :
+        run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))" && ran=0 || ran=$?
+      fi
+      if [[ $ran != 0 ]]; then
         printf 'SIM_JOB_ERROR %s\n' "$name"
         [[ $profile == scale || ! -e $log ]] || cat "$log"
         exit 2
       fi
       grep '^SIM_RESULT ' "$log" >"$scratch/$name.result" || { cat "$log"; exit 2; }
       shrink_job "$scratch/$name.result" "$scratch/shrink-$shard" "$((5432+shard))" || exit 2
+      # Out as soon as it is known, one shard at a time, so a lost runner does not lose finished work.
+      [[ $profile == scale ]] || flock "$scratch/print" cat "$scratch/$name.result"
     done
   ) &
   pids+=("$!")
@@ -204,6 +201,5 @@ for log in "$scratch"/*.log; do
   printf '\n--- Shard job: %s ---\n' "$(basename "$log" .log)"
   grep -v '^SIM_RESULT ' "$log" || :
 done
-if [[ $profile != scale ]]; then for result in "$scratch"/*.result; do cat "$result"; done; fi
 ((rc == 0)) || exit 2
 echo "SIM_COMPLETE $sha"

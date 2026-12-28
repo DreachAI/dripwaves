@@ -1,5 +1,6 @@
 // Use the fixture checkout's pinned schema library; wiring itself does not declare zod.
 import { z } from "../../../base/node_modules/zod/index.js";
+import { dangerRoom } from "./swarm.ts";
 
 const key = z.string().regex(/^[a-z0-9-]+$/);
 const nonnegative = z.string().regex(/^\d+(?:\.\d{1,6})?$/);
@@ -29,6 +30,8 @@ const job = z.strictObject({
   unit: z.enum(["hour", "day", "week"]).optional(),
   shiftPay: nonnegative.optional(), shiftBill: nonnegative.optional(), vendor: key.optional(),
   certified: z.boolean().optional(), exempt: z.literal(true).optional(), allowance: nonnegative.optional(),
+  /** Not placed at setup. A "start" act places this worker later, perhaps for days already worked. */
+  starts: z.literal("later").optional(),
   /** Temp-to-hire: the fee the client owes when it hires the worker. */
   convertFee: nonnegative.optional(),
   /** New York work outside New York City and Westchester, which have their own sick leave laws. */
@@ -46,14 +49,20 @@ export const GUARDED = ["backoffice.issue_paychecks", "backoffice.lock_paychecks
   "backoffice.sick_leave", "backoffice.unemployment_claims", "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax",
   "backoffice.hours", "backoffice.invoice_pdf", "backoffice.preview_invoice_credit", "backoffice.invoices", "backoffice.vendor_bills",
   "backoffice.export_accounting", "backoffice.invoice_aging"] as const;
+/** One probe each: a press the product must refuse, a race, or one number read from every surface that shows it. */
+export const PROBES = ["surfaces", "correct-refused", "correct", "credit-refused", "pay-refused", "writeoff-refused", "writeoff-race", "tax-settings",
+  "batch", "credit-bad-input", "over-credit", "refund-refused", "previews-read-only", "credit-parity", "payment-parity", "payment-idempotency",
+  "credit-race", "credit-rooms", "void-refused", "void-parity", "give-back-cancel", "opening-twice", "wage-base", "gl-employers", "outside-refund", "apply-credit", "pay-mismatch",
+  "change-id", "lock-race", "settle-account", "same-bill"] as const;
 const guarded = { client: key, end: day, worker: key, invoice: key.optional(), ops: z.array(z.enum(GUARDED)).min(1) };
 const step = <const K extends string, T extends z.ZodRawShape>(kind: K, fields: T) => z.strictObject({
-  kind: z.literal(kind), at: at.optional(), mode: z.enum(["replay", "double", "stale", "barrier"]).optional(),
+  kind: z.literal(kind), at: at.optional(), mode: z.enum(["replay", "double", "stale", "barrier", "lost"]).optional(),
   expect: z.string().optional(), ...fields,
 });
 const acts = z.discriminatedUnion("kind", [
   step("record", { job: key, end: day, days: z.array(nonnegative).length(7), shifts: z.boolean().optional(), bonus: nonnegative.optional(),
-    bonusFrom: day.optional(),
+    /** Grows with output, so California spreads it over every hour worked. Any other bonus is a flat sum. */
+    production: z.literal(true).optional(), bonusFrom: day.optional(),
     reimburse: z.strictObject({ expense: nonnegative, mileage: nonnegative, perDiem: nonnegative.optional() }).optional(),
     leave: leave.optional(), leaves: z.array(leave).min(1).optional() }),
   step("csv-hours", { job: key, end: day, days: z.array(nonnegative).length(7) }),
@@ -128,7 +137,7 @@ const acts = z.discriminatedUnion("kind", [
   step("discard", { client: key, end: day, worker: key }),
   step("tax", { retry: z.boolean().optional(), calls: z.number().int().nonnegative().optional() }),
   step("lock", { client: key, end: day, ach: z.boolean().optional() }),
-  step("paper-check", { client: key, end: day, worker: key, number: z.string().regex(/^\d+$/), positivePay: z.literal(true).optional() }),
+  step("paper-check", { client: key, end: day, worker: key, number: z.string().regex(/^\d+$/), check: z.string().optional(), positivePay: z.literal(true).optional() }),
   step("recover", { client: key, end: day, worker: key, limit: nonnegative.optional(),
     choice: z.enum(["later_pay", "outside", "waive"]).optional(), repeat: z.string().optional() }),
   step("meal", { job: key, day, end: day, rest: z.literal(true).optional(), waive: z.literal(true).optional() }),
@@ -138,11 +147,21 @@ const acts = z.discriminatedUnion("kind", [
   step("release-billing", { job: key, end: day }),
   step("no-meal-offer", { job: key, day, end: day }),
   step("void", { client: key, end: day, worker: key }),
-  step("ach", { client: key, end: day, payDate: day, prepared: day, returned: z.boolean().optional(), sent: z.literal(true).optional(),
+  step("ach", { client: key, end: day, payDate: day, prepared: day, returned: z.boolean().optional(), code: z.enum(["R01", "R02", "R03", "R07"]).optional(), sent: z.literal(true).optional(),
     prenote: z.literal(true).optional(), voidFile: z.literal(true).optional() }),
   step("vendor", { company: key, invoice: key, end: day, issue: z.boolean().optional(), pay: z.boolean().optional() }),
   step("register", { end: day, period: z.enum(["quarter", "year", "ytd"]) }),
   step("certified", { job: key, end: day }),
+  step("attack", { what: z.enum(PROBES), client: key.optional(), end: day.optional(), worker: key.optional(), job: key.optional(),
+    invoice: key.optional(), invoices: z.array(key).min(1).optional(), amount: nonnegative.optional(),
+    from: day.optional(), through: day.optional() }),
+  step("start", { job: key, from: day }),
+  /** `weeks` of presses chosen by the seed. The result replaces this act with the presses actually made. */
+  step("swarm", { from: day, weeks: z.number().int().min(1).max(52) }),
+  /** Copies of the whole firm that go their own way from here. Each inner list is one copy's presses. */
+  step("branch", { width: z.number().int().min(1).max(4).optional(), branches: z.array(z.array(z.unknown())).optional() }),
+  /** Stop every fault, finish all open work, let a night pass, and look for anything left behind. */
+  step("heal", {}),
 ]);
 const workload = z.strictObject({
   version: z.literal(1), seed: z.number().int().min(0).max(4_294_967_295), start: at, zone: z.string(),
@@ -179,6 +198,7 @@ export function decode(value: unknown): Workload {
   const recorded = new Set<string>();
   let clock = Date.parse(w.start);
   for (const a of w.acts) {
+    if (a.kind === "branch") for (const list of a.branches ?? []) for (const act of list) if ("at" in acts.parse(act)) throw new Error("A branch shares its parent's clock");
     if (a.mode === "barrier" && (!w.unshifted || !["bill", "pay"].includes(a.kind)))
       throw new Error("A lock barrier needs an unshifted invoice or paycheck press");
     if (a.kind === "record" && a.bonusFrom &&
@@ -192,7 +212,7 @@ export function decode(value: unknown): Workload {
       throw new Error(`${a.kind} does not accept a stale token or an expected refusal`);
     if (a.mode && (["tax", "export", "register", "certified", "ach", "no-meal-offer", "report", "bank-wait", "ach-retry", "same-number",
       "opening-compare", "opening-review", "opening-tax", "compare-payroll", "ach-return-again", "new-bank", "commissions", "aca", "eeo", "i9-copy", "finance", "new-hire",
-      "refuse-roles", "refuse-workspace", "refuse-links", "refuse-state", "refuse-frequency"].includes(a.kind) ||
+      "refuse-roles", "refuse-workspace", "refuse-links", "refuse-state", "refuse-frequency", "attack", "start", "swarm", "branch", "heal"].includes(a.kind) ||
       (a.kind === "vendor" && !a.issue && !a.pay)))
       throw new Error(`${a.kind} has no press for ${a.mode}`);
     for (const name of ["job", "worker", "client", "company", "portal", "employer"] as const) {
@@ -211,7 +231,7 @@ export function decode(value: unknown): Workload {
     }
     for (const ref of [
       "invoice" in a ? a.invoice : undefined, "receipt" in a ? a.receipt : undefined,
-      ...(a.kind === "receipt" ? (a.allocations ?? []).map((p) => p.invoice) : []),
+      ...(a.kind === "receipt" ? (a.allocations ?? []).map((p) => p.invoice) : []), ...(a.kind === "attack" ? a.invoices ?? [] : []),
     ]) if (ref && !named.has(ref)) throw new Error(`Unbound document reference ${ref}`);
     if ("as" in a && a.mode !== "stale" && (!a.expect || a.expect === "issued")) {
       if (named.has(a.as)) throw new Error(`Duplicate document reference ${a.as}`);
@@ -229,6 +249,10 @@ const weekdays = (values: number[]) => Array.from({ length: 7 }, (_, i) => Strin
 const addDay = (d: string, n: number) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
 const noon = (d: string) => `${d}T17:00:00Z`;
 const replay = "replay" as const;
+const must = <T>(value: T | undefined, id: string): T => {
+  if (value === undefined) throw new Error(`Unknown case ${id}`);
+  return value;
+};
 const base = (jobs: Job[], acts: Act[], extra?: Partial<Workload>): Workload => ({
   version: 1, seed: 0, start, zone: "America/New_York",
   employers: [{ id: "firm", name: "Fixture Staffing" }],
@@ -1037,6 +1061,180 @@ function achLimit(): Workload {
   ], { workers: jobs.map((j, i) => ({ id: j.worker, employer: "firm", bank: { account: `000${1100 + i}` } })) });
 }
 
+const probe = (what: (typeof PROBES)[number], extra?: Partial<Extract<Act, { kind: "attack" }>>): Act => ({ kind: "attack", what, ...extra });
+const billed = (days = full): Act[] => [record(days), approved(), issue()];
+const hundred = jobAt("PA", "20", "25"), four = weekdays([4]), later = (d: string): Pick<Act, "at"> => ({ at: noon(d) });
+const feeOf = (amount: string, as: string): Act => ({ kind: "fee", client: "client-1", worker: "pat", amount, as, terms: "direct" });
+const live = (jobs: Job[], make: (end: string) => Act[], extra?: Partial<Workload>): Workload => {
+  const { now, end } = realDates();
+  return base(jobs, make(end), { start: now.toISOString(), unshifted: true, ...extra });
+};
+const californiaBonus = (production?: true): Workload => base([jobAt("CA", "40", "60")], [
+  record(weekdays([10, 8, 8, 8, 8]), { bonus: production ? "84" : "80", production }), approved(), pay, tax,
+], { zone: "America/Los_Angeles" });
+
+/** The audited real-world attacks. Numbers follow the brief; a suffix marks a second angle on the same attack. */
+const attacks = (): Record<string, Workload> => ({
+  "attack-01-correct-paid": base([jobAt("PA", "20", "30")], [
+    ...billed(), { ...receipt, amount: "1200" }, probe("correct-refused", { invoice: "invoice" }), reverse,
+    probe("correct", { invoice: "invoice" }), probe("surfaces", { invoice: "invoice" }),
+    record(weekdays([8, 8, 8, 8]), later("2026-12-24")), approved(), { ...issue(), as: "after" }, { ...book, at: noon("2026-12-26"), through: "2026-12-25" },
+  ]),
+  "attack-02-correct-credited": base([jobAt("PA", "20", "30")], [
+    ...billed(), { kind: "credit", invoice: "invoice", as: "memo", amount: "150" }, probe("correct-refused", { invoice: "invoice" }),
+    probe("surfaces", { invoice: "invoice" }), book,
+  ]),
+  "attack-03-writeoff-reads": base([jobAt("PA", "20", "30")], [
+    ...billed(), { ...receipt, amount: "1150" }, probe("surfaces", { invoice: "invoice" }), { kind: "writeoff", invoice: "invoice", amount: "50", mode: replay },
+    probe("surfaces", { invoice: "invoice" }), probe("pay-refused", { invoice: "invoice", amount: "50" }), { kind: "aging", day: "2026-12-23" }, book,
+  ]),
+  "attack-04-writeoff-race": live([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], (end) => [
+    record(full, { end, at: undefined }), record(full, { end, at: undefined, job: "job-2" }), { ...approved(["job-1", "job-2"]), end },
+    { ...issue(), end }, { ...issue(), end, client: "client-2", as: "other" },
+    { ...receipt, at: undefined, amount: "1100" }, { ...receipt, at: undefined, as: "more", amount: "50" },
+    probe("writeoff-refused", { invoice: "invoice", amount: "100" }),
+    { ...receipt, at: undefined, client: "client-2", invoice: "other", as: "theirs", amount: "1150" },
+    probe("writeoff-race", { invoices: ["invoice", "other"] }), probe("surfaces", { invoice: "invoice" }), probe("surfaces", { invoice: "other" }),
+  ]),
+  "attack-05-frozen-tax": base([jobAt("PA", "20", "30")], [
+    ...billed(), probe("tax-settings", { invoice: "invoice", amount: "8" }),
+    { kind: "credit", invoice: "invoice", as: "memo", amount: "100" }, { kind: "credit", invoice: "invoice", as: "memo-2", amount: "50" },
+    probe("surfaces", { invoice: "invoice" }), book,
+  ], { employers: cedar, clients: [{ id: "client-1", tax: "6" }] }),
+  "attack-06-every-surface": base([1, 2, 3, 4, 5].map((n) => ({ ...jobAt("PA", "20.55", "31.15", n), worker: `worker-${n}` })), [
+    ...[1, 2, 3, 4, 5].map((n) => record(nine, { job: `job-${n}` })), approved([1, 2, 3, 4, 5].map((n) => `job-${n}`)),
+    probe("batch", { end }), book,
+  ], { clients: [1, 2, 3, 4, 5].map((n) => ({ id: `client-${n}`, ...(n % 2 ? { tax: "7.25" } : {}) })) }),
+  "attack-07-credit-cap": base([hundred], [
+    ...billed(four), probe("previews-read-only", { invoice: "invoice", amount: "95" }), { kind: "credit", invoice: "invoice", as: "memo", amount: "95" },
+    probe("previews-read-only", { invoice: "invoice", amount: "5" }), probe("credit-refused", { invoice: "invoice", amount: "10" }),
+    probe("credit-refused", { invoice: "invoice", amount: "5.01" }), { kind: "credit", invoice: "invoice", as: "memo-2", amount: "5" },
+    probe("credit-refused", { invoice: "invoice", amount: "0.01" }), probe("surfaces", { invoice: "invoice" }), book,
+  ]),
+  "attack-08-credit-injection": base([hundred, { ...jobAt("PA", "20", "25", 2), worker: "sam" }], [
+    record(four), record(four, { job: "job-2" }), approved(["job-1", "job-2"]), issue(), { ...issue(), client: "client-2", as: "other" },
+    probe("credit-bad-input", { invoices: ["invoice", "other"] }), probe("surfaces", { invoice: "invoice" }), probe("surfaces", { invoice: "other" }),
+  ]),
+  "attack-09-revised-after-credit": base([jobAt("PA", "20", "30")], [
+    ...billed(), { kind: "credit", invoice: "invoice", as: "memo", amount: "150" }, record(four, later("2026-12-22")), approved(),
+    { ...issue(), as: "revised" }, probe("over-credit", { invoice: "invoice" }), book,
+  ], { clients: [{ id: "client-1", tax: "6" }] }),
+  "attack-10-credit-rounding": base([jobAt("PA", "8", "10")], [
+    ...billed(weekdays([1])), { kind: "credit", invoice: "invoice", as: "memo", amount: "5.25" }, { kind: "credit", invoice: "invoice", as: "memo-2", amount: "4.75" },
+    probe("surfaces", { invoice: "invoice" }), book,
+  ], { clients: [{ id: "client-1", tax: "2" }] }),
+  "attack-11-refund-room": base([hundred], [
+    ...billed(four), probe("refund-refused", { client: "client-1", amount: "10" }), probe("previews-read-only", { invoice: "invoice", amount: "100" }),
+    { kind: "receipt", client: "client-1", as: "deposit", amount: "50" }, probe("refund-refused", { client: "client-1", amount: "50" }),
+    probe("credit-rooms", { client: "client-1" }), { ...receipt, at: undefined, amount: "100" },
+    probe("refund-refused", { client: "client-1", amount: "50.01" }), probe("credit-rooms", { client: "client-1" }),
+    { kind: "refund", client: "client-1", amount: "50" }, probe("refund-refused", { client: "client-1", amount: "0.01" }), probe("credit-rooms", { client: "client-1" }), book,
+  ]),
+  "attack-12-float-trap": base([hundred], [
+    { ...feeOf("8.45", "a"), at: open }, feeOf("90.72", "b"), feeOf("72.57", "c"),
+    probe("payment-parity", { client: "client-1", invoices: ["a", "b", "c"], amount: "150" }),
+    ...["a", "b", "c"].map((invoice) => probe("surfaces", { invoice })), book,
+  ]),
+  "attack-13-payment-replay": base([hundred], [
+    { ...feeOf("60", "a"), at: open }, feeOf("40", "b"), probe("payment-idempotency", { client: "client-1", invoices: ["a", "b"] }),
+    probe("surfaces", { invoice: "a" }), probe("surfaces", { invoice: "b" }), book,
+  ]),
+  "attack-14-undo-one-of-two": base([hundred], [
+    { ...feeOf("10", "a"), at: open }, { ...receipt, invoice: "a", as: "four", amount: "4" }, { ...receipt, invoice: "a", as: "six", amount: "6" },
+    probe("surfaces", { invoice: "a" }), { ...reverse, receipt: "four" }, probe("surfaces", { invoice: "a" }),
+    { ...receipt, at: undefined, invoice: "a", as: "again", amount: "4" }, probe("surfaces", { invoice: "a" }), book,
+  ]),
+  "attack-15-credit-in-flight": live([hundred], (end) => [
+    record(four, { end, at: undefined }), { ...approved(), end }, { ...issue(), end },
+    { kind: "receipt", client: "client-1", as: "deposit", amount: "50" }, probe("credit-rooms", { client: "client-1" }),
+    probe("credit-race", { invoice: "invoice", amount: "50" }), probe("credit-rooms", { client: "client-1" }), probe("surfaces", { invoice: "invoice" }),
+  ]),
+  "attack-16-split-return": base([jobAt("PA", "20", "30")], [
+    record(full), approved(), { ...pay, payDate: "2026-12-23" }, tax, { ...lock, ach: true },
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21", returned: true },
+    probe("void-refused", { client: "client-1", end, worker: "pat" }),
+    { kind: "paper-check", client: "client-1", end, worker: "pat", number: "701", mode: replay },
+    { kind: "report", of: "payroll-clients", end }, book,
+  ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111", split: "227.25" } }] }),
+  "attack-17-void-parity": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), { kind: "void", client: "client-1", end, worker: "pat", mode: replay },
+    probe("void-parity", { job: "job-1", from: "2026-10-01", through: "2026-12-31", at: noon("2027-01-04") }),
+  ], { employers: cedar }),
+  "attack-17-void-next-quarter": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), { kind: "void", client: "client-1", end, worker: "pat", at: noon("2027-01-04"), mode: replay },
+    probe("void-parity", { job: "job-1", from: "2026-10-01", through: "2026-12-31", at: noon("2027-01-06") }),
+  ], { employers: cedar }),
+  "attack-18-void-give-back": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), { kind: "give-back", client: "client-1", end, worker: "pat", amount: "30" },
+    probe("void-refused", { client: "client-1", end, worker: "pat" }), ...paidWeek(week2, full),
+    probe("void-refused", { client: "client-1", end, worker: "pat" }), { kind: "register", end: "2027-12-31", period: "year" },
+  ], { workers: [{ id: "pat", employer: "firm", deduction: { installment: "100" } }] }),
+  "attack-18-cancel-then-void": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), { kind: "give-back", client: "client-1", end, worker: "pat", amount: "30" },
+    probe("give-back-cancel", { client: "client-1", end, worker: "pat" }), { kind: "void", client: "client-1", end, worker: "pat", mode: replay },
+    pay, tax, lock, { kind: "register", end: "2026-12-31", period: "year" }, book,
+  ], { workers: [{ id: "pat", employer: "firm", deduction: { installment: "100" } }] }),
+  "attack-19-opening-twice": base([jobAt("PA", "20", "30")], [
+    { kind: "opening", job: "job-1", day: week0, at: closes(week0) }, probe("opening-twice", { job: "job-1" }),
+    ...paidWeek(end, full), ...paidWeek(week2, full), { kind: "opening-correct", job: "job-1", wages: "9500", mode: replay },
+    { kind: "report", of: "stubs", job: "job-1" }, { kind: "register", period: "year", end: "2026-12-31" },
+  ], { employers: cedar, start: "2026-12-07T11:00:00Z" }),
+  "attack-20-wage-base": base([jobAt("PA", "20", "30")], [
+    record(nine, { bonus: "90", reimburse: { expense: "30", mileage: "20", perDiem: "15" } }), approved(), { ...pay, payDate: "2026-12-23" }, tax,
+    probe("wage-base", { client: "client-1", end, worker: "pat" }), { ...lock, ach: true },
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21" }, book,
+  ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111" } }] }),
+  "attack-20-ca-flat-bonus": californiaBonus(),
+  "attack-20-ca-production-bonus": californiaBonus(true),
+  "attack-21-zero-baseline": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), issue(), { kind: "paper-check", client: "client-1", end, worker: "pat", number: "801" },
+    record(weekdays([]), later("2026-12-22")), approved(), { ...issue(), as: "emptied" }, { kind: "recover", client: "client-1", end, worker: "pat", choice: "outside" },
+    record(weekdays([8, 8, 4]), later("2026-12-23")), approved(), { ...issue(), as: "refilled" }, probe("outside-refund", { client: "client-1", end, worker: "pat" }),
+    { kind: "register", period: "year", end: "2026-12-31" }, { ...book, at: noon("2026-12-26"), through: "2026-12-25" },
+  ]),
+  "attack-21-redate-year": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), record(full, { end: week2, at: noon("2026-12-28") }), { ...approved(), end: week2 }, { ...pay, end: week2, payDate: "2026-12-31" }, tax,
+    { kind: "redate", client: "client-1", end: week2, worker: "pat", payDate: "2027-01-04", mode: replay }, tax, { ...lock, end: week2 },
+    { kind: "register", period: "year", end: "2026-12-31" }, { kind: "register", period: "year", end: "2027-12-31" }, { kind: "report", of: "stubs", job: "job-1" },
+  ]),
+  // Two more that the swarm found first, cut down by hand to a fixed setup.
+  "attack-23-same-day-overtime": base(Array.from({ length: 8 }, (_, i) => ["day", "lead"].map((role): Job =>
+    ({ id: `${role}-${i + 1}`, client: `client-${i + 1}`, worker: `worker-${i + 1}`, state: "PA", pay: role === "day" ? "20" : "31", bill: role === "day" ? "35" : "52" }))).flat(), [
+    ...Array.from({ length: 8 }, (_, i): Act[] => [record(weekdays([8, 8, 0, 8, 8, 7]), { job: `day-${i + 1}` }), record(weekdays([0, 0, 4, 0, 0, 4]), { job: `lead-${i + 1}` })]).flat(),
+    approved(Array.from({ length: 8 }, (_, i) => [`day-${i + 1}`, `lead-${i + 1}`]).flat()), probe("same-bill", { end }),
+  ]),
+  // One unpaid week billed right, one unpaid week billed too high and corrected. The first invoice must keep its balance.
+  "attack-25-correction-stays-put": base([hundred], [
+    record(full, { end: week2, at: noon("2026-12-28") }), { ...approved(), end: week2 }, record(full, { at: undefined }), approved(),
+    { ...issue(), as: "untouched" }, { ...issue(), end: week2, as: "too-high" },
+    record(weekdays([8, 8]), { end: week2, at: undefined }), { ...approved(), end: week2 }, { ...issue(), end: week2, as: "corrected" },
+    probe("surfaces", { invoice: "untouched" }),
+  ]),
+  "attack-26-moved-week-hours": base([jobAt("PA", "20", "30")], [
+    { kind: "move-site", job: "job-1", from: addDay(end, -3), state: "OH", at: open }, record(nine, { at: undefined }), approved(), pay, tax, lock,
+  ]),
+  "attack-24-credit-tax-cents": base([jobAt("PA", "27", "50"), { ...jobAt("PA", "27", "50"), id: "job-2", worker: "sam" }], [
+    record(full), record(weekdays([10, 8, 8, 8, 8]), { job: "job-2" }), approved(["job-1", "job-2"]), issue(),
+    { kind: "credit", invoice: "invoice", as: "memo", amount: "50" }, probe("surfaces", { invoice: "invoice" }),
+  ], { clients: [{ id: "client-1", tax: "6" }] }),
+  "attack-22-preview-parity": base([jobAt("PA", "20.55", "31.15")], [
+    ...billed(nine), probe("credit-parity", { invoice: "invoice", amount: "100.35" }), probe("payment-parity", { client: "client-1", invoices: ["invoice"], amount: "500.01" }),
+    { kind: "receipt", client: "client-1", as: "deposit", amount: "75" }, probe("credit-rooms", { client: "client-1" }), pay, tax, book,
+  ], { clients: [{ id: "client-1", tax: "7.25" }] }),
+  "attack-22-one-claim": live([hundred], (end) => [
+    record(four, { end, at: undefined }), { ...approved(), end, mode: "double" }, { ...issue(), end, mode: "barrier" }, { ...pay, end, mode: "barrier" },
+    { kind: "credit", invoice: "invoice", as: "memo", amount: "15", mode: "double" }, { ...receipt, at: undefined, amount: "40", mode: "double" },
+    { ...reverse, mode: "double" }, { ...receipt, at: undefined, as: "whole", amount: "85", mode: "double" },
+    { kind: "receipt", client: "client-1", as: "deposit", amount: "20", mode: "double" },
+    { kind: "refund", client: "client-1", amount: "20", mode: "double" }, probe("surfaces", { invoice: "invoice" }),
+  ]),
+  "attack-22-employer-books": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "33", "55", 2), worker: "sam", client: "client-1" }], [
+    record(full), record(nine, { job: "job-2" }), approved(["job-1", "job-2"]), issue(), pay, tax, lock,
+    probe("gl-employers", { from: "2026-12-21", through: "2026-12-23", at: noon("2026-12-24") }), book,
+  ], { employers: [{ id: "firm", name: "Cedar Staffing" }, { id: "birch", name: "Birch Staffing" }], clients: [{ id: "client-1", tax: "6" }],
+    workers: [{ id: "pat", employer: "firm" }, { id: "sam", employer: "birch" }] }),
+});
+
 const mutations = [
   ["ot_seventh_day", "9", "I1"], ["gl_cash_leg", "receipt-reversal", "I8"],
   ["gl_noncash_settlement", "noncash", "I8"], ["gl_reversal_side", "sales-credit", "I8"],
@@ -1049,22 +1247,34 @@ const mutations = [
   ["placement_fee_drop", "placement-fees", "I8", "GL account Placement fees"], ["opening_ytd_drop", "opening", "I12", "stub YTD gross: "],
   ["give_back_drop", "give-back", "I5", "net after mock tax"], ["overpayment_resolve_drop", "forgive", "I5", "off-payroll resolution"],
   ["prenote_wait_skip", "ach-prenote", "I9", "no money goes to an account"], ["role_guard_drop", "guards-roles", "I14"],
+  ["nacha_entry_hash", "ach", "I9", "NACHA file rules N01-N38"], ["credit_preview_drift", "attack-22-preview-parity", "I10", "credit preview offers"],
+  ["credit_cap_bypass", "attack-07-credit-cap", "I3", "backoffice.issue_invoice: credits never pass"],
+  ["writeoff_aging_leak", "attack-03-writeoff-reads", "I4", "surface: invoice aging"],
+  ["gl_employer_bleed", "attack-22-employer-books", "I8", "each legal employer keeps its own ledger"],
+  ["repaid_hours_baseline", "attack-21-zero-baseline", "I5", "hours after a repaid zero week"],
 ] as const;
 
+/** Every length crosses New Year. */
+const swarmFrom = (weeks: number) => weeks > 26 ? "2026-06-01" : weeks > 13 ? "2026-08-03" : "2026-10-12";
 export function plan(profile: string, seed: number, workers: number, weeks: number, which: string, self: boolean, custom?: unknown): Run[] {
   const get = (id: string): Run => {
     if (id === "race") return { id, workload: decode(race()) };
     if (id === "ach-limit") return { id, workload: decode(achLimit()) };
+    const swarm = /^swarm-(\d+)-(\d+)w$/.exec(id);
+    if (swarm) return { id, workload: decode(dangerRoom(+swarm[1]!, +swarm[2]!, swarmFrom(+swarm[2]!))), generated: true };
+    if (id.startsWith("attack-")) return { id, workload: decode(must(attacks()[id], id)), generated: true };
     if (!Object.hasOwn(golden, id)) throw new Error(`Unknown case ${id}`);
     return { id, workload: decode(golden[id]) };
   };
   if (custom !== undefined) return [{ id: "custom", workload: decode(custom) }];
   if (which !== "-") return [...new Set(which.split(","))].map(get);
   if (self) return [
-    ...[...new Set(mutations.map(([, id]) => id))].map(get),
-    ...mutations.map(([plant, id, target, targetCheck]): Run => ({ ...get(id), id: plant, plant, target, targetCheck, control: id })),
+    ...[...new Set(mutations.map(([, id]) => id))].map((id): Run => ({ id, workload: get(id).workload })),
+    ...mutations.map(([plant, id, target, targetCheck]): Run => ({ workload: get(id).workload, id: plant, plant, target, targetCheck, control: id })),
   ];
   if (profile === "quick") return [...Object.keys(golden).map(get), get("race")];
+  if (profile === "attacks") return Object.keys(attacks()).map(get);
+  if (profile === "danger-room") return [13, 13, 13, 13, 13, 13, 26, 52].map((count, i) => get(`swarm-${seed + i}-${count}w`));
   if (profile === "guards") return Object.keys(golden).filter((id) => id.startsWith("guards-")).map(get);
   if (profile === "quarter") return [{ id: `quarter-${seed}`, workload: decode(quarter(seed)) }];
   if (profile === "scale") return [{ id: `scale-${workers}x${weeks}`, workload: decode(scale(seed, workers, weeks)) }];
@@ -1074,29 +1284,64 @@ export function plan(profile: string, seed: number, workers: number, weeks: numb
   }));
 }
 
-/** 1-minimal by action deletion: try complements until no individual action can be removed. */
-export async function shrink(
-  source: Workload, reproduces: (w: Workload) => Promise<boolean>, remaining = () => true,
-): Promise<Workload> {
-  let best = source, granularity = 2;
-  while (best.acts.length > 1 && remaining()) {
-    const size = Math.ceil(best.acts.length / granularity);
+/** 1-minimal by deletion: try leaving out ever smaller pieces until no single one can go. */
+export async function reduce<T>(list: readonly T[], reproduces: (trial: T[]) => Promise<boolean>, remaining = () => true): Promise<T[]> {
+  let best = [...list], granularity = 2;
+  while (best.length > 1 && remaining()) {
+    const size = Math.ceil(best.length / granularity);
     let reduced = false;
-    for (let from = 0; from < best.acts.length && remaining(); from += size) {
-      const acts = best.acts.filter((_, i) => i < from || i >= from + size);
-      if (!acts.length) continue;
-      const refs = new Set(acts.flatMap((a) => "job" in a ? [a.job] : a.kind === "approve" ? a.jobs : []));
-      const jobs = best.jobs.filter((j) => refs.has(j.id));
-      const workers = best.workers.filter((w) => jobs.some((j) => j.worker === w.id));
-      let trial: Workload;
-      try { trial = decode({ ...best, acts, jobs, workers }); } catch { continue; }
-      if (!await reproduces(trial)) continue;
+    for (let from = 0; from < best.length && remaining(); from += size) {
+      const trial = best.filter((_, i) => i < from || i >= from + size);
+      if (!trial.length || !await reproduces(trial)) continue;
       best = trial; granularity = Math.max(2, granularity - 1); reduced = true; break;
     }
     if (!reduced) {
-      if (granularity >= best.acts.length) break;
-      granularity = Math.min(best.acts.length, granularity * 2);
+      if (granularity >= best.length) break;
+      granularity = Math.min(best.length, granularity * 2);
     }
   }
+  return best;
+}
+/** The same workload with other acts, and only the jobs and workers those acts still name. */
+function withActs(source: Workload, acts: Act[]): Workload | null {
+  const nested = acts.flatMap((a) => a.kind === "branch" ? (a.branches ?? []).flat() as Act[] : []);
+  const refs = new Set([...acts, ...nested].flatMap((a) => "job" in a ? [a.job] : a.kind === "approve" ? a.jobs : []));
+  const jobs = source.jobs.filter((j) => refs.has(j.id)), workers = source.workers.filter((w) => jobs.some((j) => j.worker === w.id));
+  try { return decode({ ...source, acts, jobs, workers }); } catch { return null; }
+}
+/** Only what one client's work and money needs, up to the act that failed. */
+export function focus(source: Workload, step: number): Workload | null {
+  const upTo = source.acts.slice(0, step + 1), last = upTo.at(-1);
+  if (!last) return null;
+  const owner = new Map(upTo.flatMap((a) => "as" in a && "client" in a ? [[a.as, a.client] as const] : []));
+  for (const a of upTo) if (a.kind === "credit" && owner.has(a.invoice)) owner.set(a.as, owner.get(a.invoice)!);
+  const clientOf = (a: Act): string | undefined => "client" in a && a.client ? a.client : "job" in a && a.job ? source.jobs.find((j) => j.id === a.job)?.client :
+    "invoice" in a && a.invoice ? owner.get(a.invoice) : "receipt" in a ? owner.get(a.receipt) : a.kind === "approve" ? source.jobs.find((j) => j.id === a.jobs[0])?.client : undefined;
+  const client = clientOf(last);
+  if (!client) return null;
+  let at: string | undefined;
+  const acts = upTo.flatMap((a): Act[] => {
+    at = a.at ?? at;
+    const mine = a.kind === "tax" || clientOf(a) === client;
+    if (!mine) return [];
+    // An act that opened a day may be dropped, so the first one kept that day opens it instead.
+    const moved = { ...a, ...(at && { at }) };
+    at = undefined;
+    return [moved];
+  });
+  return withActs(source, acts);
+}
+
+export async function shrink(
+  source: Workload, reproduces: (w: Workload) => Promise<boolean>, remaining = () => true,
+): Promise<Workload> {
+  let best = source;
+  const kept = async (acts: Act[]) => {
+    const trial = withActs(source, acts);
+    if (!trial || !await reproduces(trial)) return false;
+    best = trial;
+    return true;
+  };
+  await reduce(source.acts, kept, remaining);
   return best;
 }

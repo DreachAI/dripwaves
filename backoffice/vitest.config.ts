@@ -47,6 +47,33 @@ const plants: Record<string, readonly [file: string, from: string, to: string]> 
     "? straightLines(card.lines)",
     "? card.lines",
   ],
+  // Leave the unique pay anchor alone; an adjustment can commit the same work again.
+  double_pay: [
+    "backoffice/ops/issuePaychecks.ts",
+    "await insertPaycheckLines(db, batch.weekEnding, lineRecords);",
+    `await insertPaycheckLines(db, batch.weekEnding, lineRecords.flatMap((line) =>
+      WORKED_PAY_KINDS.has(line.code) ? [line, { ...line, kind: "adjustment" }] : [line]));`,
+  ],
+  settlement_underpayment: [
+    "backoffice/store/paycheck.ts",
+    "set net = u.net,\n      gross = a.gross + u.gross_delta,",
+    "set net = u.net - 10,\n      gross = a.gross + u.gross_delta - 10,",
+  ],
+  lost_replay_guard: [
+    "backoffice/ops/issuePaychecks.ts",
+    "  if (record !== undefined) {",
+    "  if (record !== undefined && false) {",
+  ],
+  sales_tax_or_credit: [
+    "backoffice/invoicePart.ts",
+    "amount: share(tax.amount, credited?.tax),",
+    'amount: "0.00",',
+  ],
+  year_rollover: [
+    "backoffice/store/paycheckHistory.ts",
+    "and k.pay_date >= ${span.from}::date and k.pay_date < ${span.until}::date",
+    "and k.pay_date < ${span.until}::date",
+  ],
 };
 
 function replaceOnce(code: string, from: string, to: string, label: string): string {

@@ -68,6 +68,13 @@ W-2 hourly nonexempt unless said, workweek starting Monday, pay rounded to the c
 | dst-week | 01:00 EST to 04:00 EDT is two elapsed hours; Sunday 20:15–22:15 EDT is also two hours even though it is Monday UTC. Sunday gets all four hours: **120.00** gross, **180.00** bill. | [NIST U.S. daylight saving time](https://www.nist.gov/pml/time-and-frequency-division/popular-links/daylight-saving-time-dst) |
 | state-rules | AK: 40 h at $20 and 2 OT → **860.00** gross / **1,290.00** bill. CO: 36 h at $20 and 3 OT → **810.00 / 1,215.00**. NV: 44 h at $16, ten daily OT hours (more than four weekly OT hours) → **784.00 / 1,470.00**. KY: 36 h at $20 and six on the seventh day → **900.00 / 1,350.00**. | State overtime references below |
 | race | 40 × $20 = **800.00** gross; 40 × $30 = **1,200.00** A/R. Approval, issue and pay are double-pressed at the real clock; a stale edit may not replace 40 hours with 45. | Fixture rates and one change key / one commit |
+| quarter bonus (seed 1) | Two weeks at $21 and 50 hours each. The $200 nondiscretionary bonus is paid on the second week but adds $100/50 to each week's regular rate. Each week earns $1,050 straight + $115 premium, and the bonus is posted once: **$2,530.00** on the biweekly check. | [29 CFR 778.209](https://www.ecfr.gov/current/title-29/section-778.209) |
+| quarter CA meal (seed 1) | Eight worked hours at $24 with no meal + one confirmed hour at $24 = **$216.00** in that workweek, still only eight worked hours. | California meal-period FAQ above |
+| quarter recovery (seed 1) | Three $28 corrections to already paid work. Payroll takes at most $20 of the first debt per check; the second is recorded as outside cash, not a change to taxable wages; the third is waived. | Fixture rate and recorded recovery choices |
+| quarter tax hold (seed 1) | Two half-hours at $25 total **$25.00**. Mock withholding of $42.50 would overdraw the check; leave it unpayable, then discard it. | Mock fixture, not production tax |
+| quarter retrospective rate | After the invoice is issued, a revised rate starts on the first week's Wednesday. At 24 eligible hours, $62 instead of $60 adds **$48.00** to the trade invoice and leaves gross pay unchanged. | Dated fixture placement agreement |
+| quarter client statement | Two $4,000.00 invoices less $4,022.72 in cash leave **$3,977.28** due. The real saved draft attaches just the one open invoice; outbound delivery is not tested. | Fixture client A/R and oldest-first remittance |
+| chaos scoped reissue | On the corrected OH line, three additional hours at $53 add **$159.00** and only that line's **$15.00** concession is reversed. Other workers' unchanged lines are not reversed. | Fixture split by document line; not a tolerance |
 
 The seeded schedule includes federal rates and state thresholds: [AK Stat. 23.10.060](https://www.akleg.gov/basis/statutes.asp#23.10.060),
 [Colorado COMPS orders](https://cdle.colorado.gov/dlss/comps-order), [Nevada NRS 608.018](https://www.leg.state.nv.us/nrs/nrs-608.html#NRS608Sec018),
@@ -81,14 +88,51 @@ Run from the `dripwaves` checkout:
 ```sh
 ./backoffice/run.sh --self-test
 ./backoffice/run.sh --profile quick
-./backoffice/run.sh --profile chaos --seed 1 --workers 16 --weeks 4
+./backoffice/run.sh --profile quarter --seed 1
+./backoffice/run.sh --profile chaos --seed 101 --workers 25 --weeks 6
+./backoffice/run.sh --profile scale --workers 3000 --weeks 1
+./backoffice/run.sh --case ach-limit
 ./backoffice/run.sh --custom-workload /path/to/out/1.min.json
 ```
 
-`--case 9a` selects one case. `--ref` pins an ancestor of live `drip-v2 origin/main`.
-Each run prints its local artifact directory. `report.json` holds each comparison, per-operation latency/SQL counts,
-the reference SHA, and coverage; `report.md` is the readable verdict. For a campaign, `workload.json` contains
-the complete set and `out/seed-N.json` contains a single replayable workload. A failing generated job writes
-`out/N.min.json` for the reported invariant, reduced by replaying candidates against new databases and clocks.
+`--case 9a` selects one case. `--ref` pins an ancestor of live `drip-v2 origin/main`;
+the latter is fetched into a disposable Git mirror, never into the source checkout.
+Each run prints its local artifact directory. `report.json` holds findings, comparison counts, per-operation latency/SQL counts,
+the reference SHA, coverage, memory peaks, and the product's SQL-budget flags. `report.md` is the readable verdict.
+`workload.json` contains the complete set and `out/seed-N.json` contains a single replayable workload. The reducer
+prioritizes failures outside gross pricing, tries candidates against fresh PostgreSQL/Node processes, and saves
+verified smaller `out/N.min.json` (and numbered siblings). It reports unmatched or budget-limited groups and
+retains the original replay. `SIM_SHRINK_ATTEMPTS` is a per-seed fresh-candidate budget (default 32); groups can
+reuse a candidate already verified against a fresh database.
+
+`ceiling_only` is not a pass band: the oracle retains the unrounded rational, and the posted amount must match
+the independently calculated cent-up hourly premium and exceed the exact rounded amount by 1–12 cents.
+Underpayments, bigger or unexplained deltas, and failures of other invariants remain findings.
+
+Quarter uses one roster, 14 workweeks and a January close in one financial database. Scale uses one unshifted
+PG18 shard, 500 workers per client at most, and real transaction limits. Chaos runs four seeds in fresh shards;
+one uses the real clock and waits on PostgreSQL lock contention at `World.midway`, not elapsed sleeps. Clock
+offsets disable only PG session timeouts for the shifted shards. The write fingerprint tallies committed,
+changed rows, not table contents; it does not claim to detect outside services or unlogged side effects.
+
 `NOT_RUN` means no evidence; `EXERCISED_ONLY` never asserts financial correctness. An unknown capability,
-invalid workload, invalid clock, missing result or lost runner is a harness error, not a green test.
+invalid workload, invalid clock, missing result or lost runner is a harness error, not a green test. Vertex
+calculations, ADP submissions and remote storage/notification delivery are not proven. The quarter changes
+the fixture SUTA rate from 3.1% to 2.4% on January 1 and checks which rate and prior-year totals reach the
+mocked provider; this is not a claim about the provider's tax computation.
+The ACH limit case starts with established bank accounts, locks 36 real same-day direct-deposit batches, checks
+that the 37th cannot change the books as ACH, then locks and pays it by paper. It does not contact a bank.
+
+The quarter redates an unchanged draft before any recovery and again after a $28 overpayment has already
+recovered $20. In the second case, 50 hours at $28 stay $1,400 before recovery and $1,392 after the remaining $8.
+A redate must not refuse unchanged hours or change either amount; the test still expects it to succeed.
+The subsequent explicit discard releases its $8 reservation for reissue. Outside repayment and waiver are
+tested only after the corrected source paychecks were actually marked paid by paper.
+
+A bulk approval is a sequence of 50-person presses. One timeout does not unapprove the other chunks.
+The oracle carries only the chunks whose press actually succeeded, including the winning contender on a
+double, and checks their work against persisted hours. A loser is still a finding, not a missing paycheck,
+and a refused press with no winning contender is not replayed as though it had committed.
+
+See the [AWS campaign report](evidence/slices-5-6.md) for the measured scale limits and the
+[reproduced redate defect](evidence/redate-recovery.seed-1.min.json).

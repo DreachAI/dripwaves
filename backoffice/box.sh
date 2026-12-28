@@ -4,6 +4,7 @@ set -euo pipefail
 [[ $PWD == /work && ${DATABASE_URL:-} == postgres://postgres@127.0.0.1:5432/postgres && $(id -u) != 0 ]] ||
   { echo "This script needs the disposable testbox container" >&2; exit 2; }
 sha=$1 profile=$2 seed=$3 workers=$4 weeks=$5 case_id=$6 self=$7
+SIM_SHRINK_ATTEMPTS=$8
 sim=$PWD/wiring/test/sim
 pg=/usr/lib/postgresql/18/bin
 scratch=$(mktemp -d)
@@ -63,10 +64,13 @@ run_job() (
       "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=$dir -c shared_buffers=64MB -c max_connections=80 -c fsync=off -c autovacuum=off" -w start; then
       cat "$dir/postgres.log"; exit 2
     fi
-    DATABASE_URL="postgres://postgres@127.0.0.1:$port/postgres" SIM_SHIFTED_CLOCK="$shifted" \
+    if ! DATABASE_URL="postgres://postgres@127.0.0.1:$port/postgres" SIM_SHIFTED_CLOCK="$shifted" \
       SIM_PLANT="$plant" SIM_MUTATION_LOG="$dir/plant" SIM_JOB="$job" \
-      "${clock[@]}" pnpm exec vitest run --config "$sim/vitest.config.ts" --no-color --reporter=dot
-  } >"$output" 2>&1
+      "${clock[@]}" pnpm exec vitest run --config "$sim/vitest.config.ts" --no-color --reporter=dot; then
+      cat "$dir/postgres.log"
+      exit 2
+    fi
+  } 2>&1 | if [[ $profile == scale ]]; then tee "$output"; else cat >"$output"; fi
 )
 
 shrink_job() {
@@ -74,52 +78,99 @@ shrink_job() {
   # would invalidate both UUID ordering and the very bug we are trying to reduce.
   node --input-type=module -e '
     import { spawnSync } from "node:child_process";
-    import { readFileSync, writeFileSync } from "node:fs";
+    import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
     import { isDeepStrictEqual } from "node:util";
     import { shrink } from "./wiring/test/sim/workload.ts";
     const [result, dir, port] = process.argv.slice(1);
     const load = (s) => JSON.parse(s.split("\n").find((l) => l.startsWith("SIM_RESULT ")).slice(11));
     const report = load(readFileSync(result, "utf8"));
     if (!report.generated || report.status !== "fail") process.exit(0);
-    // Prefer a local worker discrepancy over an aggregate downstream of it.
-    const { invariant, check, expected, actual, step } =
-      report.findings.find((f) => f.invariant === "I1" && /^gross quote: worker-\d+$/.test(f.check)) ?? report.findings[0];
-    let attempts = 0;
-    const reproduces = async (workload) => {
+    // Never shrink an allowed ceiling note. Keep every observed finding in the
+    // report; group repeated occurrences of the same check for the reducer.
+    const reason = (f) => /\x22reason\x22:\x22([^\x22]+)/.exec(String(f.actual))?.[1];
+    const money = (v) => typeof v === "string" && /^-?\d+\.\d{2}$/.test(v);
+    const delta = (e, a) => BigInt(a.replace(".", "")) - BigInt(e.replace(".", ""));
+    const shape = (f) => {
+      const grossDelta = f.invariant === "I1" && money(f.expected) && money(f.actual) ? delta(f.expected, f.actual) : null;
+      const detail = reason(f) ?? (grossDelta === null ? "" : `${grossDelta < 0n ? "underpaid" : "overpaid"} ${grossDelta} cents`);
+      return `${f.invariant} ${f.check.replace(/worker-\d+/g, "worker-N")}${detail ? ` (${detail})` : ""}`;
+    };
+    const groups = new Map();
+    for (const f of report.findings) {
+      const group = shape(f);
+      if (!groups.has(group)) groups.set(group, { f, count: 0 });
+      groups.get(group).count++;
+    }
+    const targets = [...groups].sort(([a], [b]) => Number(a.startsWith("I1 ")) - Number(b.startsWith("I1 ")));
+    const budget = Number(process.env.SIM_SHRINK_ATTEMPTS ?? 32);
+    const tested = new Map();
+    let attempts = 0, candidateError;
+    const observe = (workload) => {
+      const candidate = JSON.stringify(workload);
+      if (tested.has(candidate)) return tested.get(candidate);
       const file = `${result}.trial.json`, log = `${result}.trial.log`;
+      rmSync(log, { force: true });
       writeFileSync(file, JSON.stringify({ id: report.id, workload }));
       attempts += 1;
-      const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port]);
-      if (child.status !== 0) throw new Error(`Shrinking candidate could not run: ${child.stderr}`);
-      const trial = load(readFileSync(log, "utf8"));
-      return trial.status === "fail" && trial.findings.some((f) =>
-        f.invariant === invariant && f.check === check && isDeepStrictEqual(f.expected, expected) && isDeepStrictEqual(f.actual, actual));
+      const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port], { timeout: 120_000 });
+      const output = existsSync(log) ? readFileSync(log, "utf8") : String(child.stderr ?? child.error ?? "");
+      if (child.status !== 0 || !output.split("\n").some((line) => line.startsWith("SIM_RESULT "))) {
+        candidateError = `candidate ${attempts} exit ${child.status}, signal ${child.signal}: ${output.slice(-4000)}`;
+        return [];
+      }
+      const trial = load(output);
+      if (trial.status === "harness") {
+        candidateError = `candidate ${attempts} harness error: ${trial.error}`;
+        return [];
+      }
+      tested.set(candidate, trial.findings);
+      return trial.findings;
     };
-    let source = report.workload;
-    if (step >= 0 && step + 1 < source.acts.length) {
-      const prefix = { ...source, acts: source.acts.slice(0, step + 1) };
-      if (await reproduces(prefix)) source = prefix;
+    const reproduce = (workload, { invariant, check, expected, actual }) => {
+      const diff = (e, a) => {
+        if (Array.isArray(e) && Array.isArray(a) && e.length === a.length) return e.map((v, i) => diff(v, a[i]));
+        if (money(e) && money(a)) return delta(e, a).toString();
+        return [e, a];
+      };
+      return observe(workload).some((f) => f.invariant === invariant && f.check === check &&
+        (check.endsWith(": unexpected refusal or crash")
+          ? String(f.actual).split(" got ")[0] === String(actual).split(" got ")[0] && reason(f) === reason({ actual })
+          : isDeepStrictEqual(diff(f.expected, f.actual), diff(expected, actual))));
+    };
+    const minima = [];
+    for (const [i, [group, { f, count }]] of targets.entries()) {
+      const started = attempts;
+      const limit = Math.min(budget, started + Math.max(2, Math.floor((budget - started) / (targets.length - i))));
+      let source = report.workload;
+      const reproduces = async (w) => attempts < limit && reproduce(w, f);
+      if (f.step >= 0 && f.step + 1 < source.acts.length) {
+        const prefix = { ...source, acts: source.acts.slice(0, f.step + 1) };
+        if (await reproduces(prefix)) source = prefix;
+      }
+      const worker = /: (worker-\d+)$/.exec(f.check)?.[1];
+      if (worker && attempts < limit) {
+        const jobs = source.jobs.filter((j) => j.worker === worker);
+        const ids = new Set(jobs.map((j) => j.id));
+        const acts = source.acts.flatMap((a) => {
+          if ("job" in a) return ids.has(a.job) ? [a] : [];
+          if (a.kind === "approve") {
+            const picked = a.jobs.filter((id) => ids.has(id));
+            return picked.length ? [{ ...a, jobs: picked }] : [];
+          }
+          return ["pay", "tax", "lock", "register"].includes(a.kind) ? [a] : [];
+        });
+        const solo = { ...source, jobs, workers: source.workers.filter((p) => p.id === worker), acts };
+        if (await reproduces(solo)) source = solo;
+      }
+      const minimal = await shrink(source, reproduces, () => attempts < limit);
+      minima.push({ group, count, attempts: attempts - started, exhausted: attempts >= limit,
+        workload: minimal.acts.length < report.workload.acts.length ? minimal : null });
     }
-    const worker = /^(?:gross quote|saved gross|paid hours|regular\/OT hours): (worker-\d+)$/.exec(check)?.[1];
-    if (worker) {
-      const jobs = source.jobs.filter((j) => j.worker === worker);
-      const ids = new Set(jobs.map((j) => j.id));
-      const acts = source.acts.flatMap((a) => {
-        if ("job" in a) return ids.has(a.job) ? [a] : [];
-        if (a.kind === "approve") {
-          const picked = a.jobs.filter((id) => ids.has(id));
-          return picked.length ? [{ ...a, jobs: picked }] : [];
-        }
-        return ["pay", "tax", "lock", "void", "register"].includes(a.kind) ? [a] : [];
-      });
-      const solo = { ...source, jobs, workers: source.workers.filter((p) => p.id === worker), acts };
-      if (await reproduces(solo)) source = solo;
-    }
-    const minimal = await shrink(source, reproduces);
-    writeFileSync(result, "SIM_RESULT " + JSON.stringify({ ...report, minimal, minimized: { invariant, check, attempts } }) + "\n");
+    writeFileSync(result, "SIM_RESULT " + JSON.stringify({ ...report, minima, candidateError }) + "\n");
   ' "$@"
 }
-export pg sim scratch lib
+export pg sim scratch lib profile
+export SIM_SHRINK_ATTEMPTS
 export -f run_job
 
 jobs=("$scratch"/*.job.json)
@@ -133,7 +184,9 @@ for ((shard=0; shard<shards; shard++)); do
       name=$(basename "$job" .job.json)
       log=$scratch/$name.log
       if ! run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))"; then
-        cat "$log"; exit 2
+        printf 'SIM_JOB_ERROR %s\n' "$name"
+        [[ $profile == scale || ! -e $log ]] || cat "$log"
+        exit 2
       fi
       grep '^SIM_RESULT ' "$log" >"$scratch/$name.result" || { cat "$log"; exit 2; }
       shrink_job "$scratch/$name.result" "$scratch/shrink-$shard" "$((5432+shard))" || exit 2
@@ -143,6 +196,14 @@ for ((shard=0; shard<shards; shard++)); do
 done
 rc=0
 for pid in "${pids[@]}"; do wait "$pid" || rc=2; done
-for result in "$scratch"/*.result; do cat "$result"; done
+for metric in memory.max memory.peak memory.events; do
+  if [[ -r /sys/fs/cgroup/$metric ]]; then printf 'SIM_CONTAINER %s %s\n' "$metric" "$(xargs </sys/fs/cgroup/"$metric")"; fi
+done
+for log in "$scratch"/*.log; do
+  [[ $profile == scale ]] && continue
+  printf '\n--- Shard job: %s ---\n' "$(basename "$log" .log)"
+  grep -v '^SIM_RESULT ' "$log" || :
+done
+if [[ $profile != scale ]]; then for result in "$scratch"/*.result; do cat "$result"; done; fi
 ((rc == 0)) || exit 2
 echo "SIM_COMPLETE $sha"

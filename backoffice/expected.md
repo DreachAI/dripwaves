@@ -100,7 +100,8 @@ the reference SHA, coverage, memory peaks, and the product's SQL-budget flags. `
 `workload.json` contains the complete set and `out/seed-N.json` contains a single replayable workload. The reducer
 prioritizes failures outside gross pricing, tries candidates against fresh PostgreSQL/Node processes, and saves
 verified smaller `out/N.min.json` (and numbered siblings). It reports unmatched or budget-limited groups and
-retains the original replay. `SIM_SHRINK_ATTEMPTS` is a per-seed candidate budget (default 32).
+retains the original replay. `SIM_SHRINK_ATTEMPTS` is a per-seed fresh-candidate budget (default 32); groups can
+reuse a candidate already verified against a fresh database.
 
 `ceiling_only` is not a pass band: the oracle retains the unrounded rational, and the posted amount must match
 the independently calculated cent-up hourly premium and exceed the exact rounded amount by 1–12 cents.

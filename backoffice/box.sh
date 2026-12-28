@@ -78,7 +78,7 @@ shrink_job() {
   # would invalidate both UUID ordering and the very bug we are trying to reduce.
   node --input-type=module -e '
     import { spawnSync } from "node:child_process";
-    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
     import { isDeepStrictEqual } from "node:util";
     import { shrink } from "./wiring/test/sim/workload.ts";
     const [result, dir, port] = process.argv.slice(1);
@@ -88,7 +88,13 @@ shrink_job() {
     // Never shrink an allowed ceiling note. Keep every observed finding in the
     // report; group repeated occurrences of the same check for the reducer.
     const reason = (f) => /\x22reason\x22:\x22([^\x22]+)/.exec(String(f.actual))?.[1];
-    const shape = (f) => `${f.invariant} ${f.check.replace(/worker-\d+/g, "worker-N")}${reason(f) ? ` (${reason(f)})` : ""}`;
+    const money = (v) => typeof v === "string" && /^-?\d+\.\d{2}$/.test(v);
+    const delta = (e, a) => BigInt(a.replace(".", "")) - BigInt(e.replace(".", ""));
+    const shape = (f) => {
+      const grossDelta = f.invariant === "I1" && money(f.expected) && money(f.actual) ? delta(f.expected, f.actual) : null;
+      const detail = reason(f) ?? (grossDelta === null ? "" : `${grossDelta < 0n ? "underpaid" : "overpaid"} ${grossDelta} cents`);
+      return `${f.invariant} ${f.check.replace(/worker-\d+/g, "worker-N")}${detail ? ` (${detail})` : ""}`;
+    };
     const groups = new Map();
     for (const f of report.findings) {
       const group = shape(f);
@@ -97,30 +103,36 @@ shrink_job() {
     }
     const targets = [...groups].sort(([a], [b]) => Number(a.startsWith("I1 ")) - Number(b.startsWith("I1 ")));
     const budget = Number(process.env.SIM_SHRINK_ATTEMPTS ?? 32);
+    const tested = new Map();
     let attempts = 0, candidateError;
-    const reproduce = (workload, { invariant, check, expected, actual }) => {
+    const observe = (workload) => {
+      const candidate = JSON.stringify(workload);
+      if (tested.has(candidate)) return tested.get(candidate);
       const file = `${result}.trial.json`, log = `${result}.trial.log`;
+      rmSync(log, { force: true });
       writeFileSync(file, JSON.stringify({ id: report.id, workload }));
       attempts += 1;
       const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port], { timeout: 120_000 });
       const output = existsSync(log) ? readFileSync(log, "utf8") : String(child.stderr ?? child.error ?? "");
       if (child.status !== 0 || !output.split("\n").some((line) => line.startsWith("SIM_RESULT "))) {
         candidateError = `candidate ${attempts} exit ${child.status}, signal ${child.signal}: ${output.slice(-4000)}`;
-        return false;
+        return [];
       }
       const trial = load(output);
       if (trial.status === "harness") {
         candidateError = `candidate ${attempts} harness error: ${trial.error}`;
-        return false;
+        return [];
       }
+      tested.set(candidate, trial.findings);
+      return trial.findings;
+    };
+    const reproduce = (workload, { invariant, check, expected, actual }) => {
       const diff = (e, a) => {
         if (Array.isArray(e) && Array.isArray(a) && e.length === a.length) return e.map((v, i) => diff(v, a[i]));
-        if (typeof e === "string" && typeof a === "string" &&
-            /^-?\d+\.\d{2}$/.test(e) && /^-?\d+\.\d{2}$/.test(a))
-          return (BigInt(a.replace(".", "")) - BigInt(e.replace(".", ""))).toString();
+        if (money(e) && money(a)) return delta(e, a).toString();
         return [e, a];
       };
-      return trial.findings.some((f) => f.invariant === invariant && f.check === check &&
+      return observe(workload).some((f) => f.invariant === invariant && f.check === check &&
         (check.endsWith(": unexpected refusal or crash")
           ? String(f.actual).split(" got ")[0] === String(actual).split(" got ")[0] && reason(f) === reason({ actual })
           : isDeepStrictEqual(diff(f.expected, f.actual), diff(expected, actual))));

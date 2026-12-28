@@ -166,13 +166,13 @@ for r in results:
         for i, trial in enumerate(r.get("minima", []), 1):
             minimum = trial["workload"]
             if minimum is None:
-                lines.append("- {}: no reduced repro verified ({} trials; original `{}`).".format(
+                lines.append("- {}: no reduced repro verified ({} new trials; original `{}`).".format(
                     trial["group"], trial["attempts"], f"out/{name}.json"))
                 continue
             path = "out/{}{}.min.json".format(minimum["seed"], f"-{i}" if made_primary else "")
             made_primary = True
             save(path, minimum)
-            lines.append("- Replay: `{}` ({}; {} acts, {} trials{}).".format(
+            lines.append("- Replay: `{}` ({}; {} acts, {} new trials{}).".format(
                 path, trial["group"], len(minimum["acts"]), trial["attempts"], ", bounded" if trial["exhausted"] else ""))
     if r.get("metrics"):
         lines += ["", "| Operation | Calls/groups | p50 ms | p95 ms | Client SQL | p95 SQL |", "|---|---:|---:|---:|---:|---:|"]

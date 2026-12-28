@@ -251,3 +251,5 @@ Changed or first written down on 2026-12-28, while building the attacks and the 
 - **A stub keeps the opening balance it was locked with.** A later correction shows on later stubs.
 - **An account the bank sent money back from is not used again.** It needs a new tested account or a paper check.
 - **An agreed recovery stays inside its quarter.** A check that takes money back cannot move to another quarter. If it is handed over after its quarter, the office has to confirm that. Money counts as recovered once that check is paid and its pay date has come.
+- **A voided check stays in the pay register on its pay date, and is taken back on the day of the void.** The ledger already worked that way. drip-v2 did not until [#12713](https://github.com/DripYCx26/drip-v2/pull/12713) on 2026-12-28; attack 17 found the gap the same morning.
+- **Taking an overpayment out of later pay needs the worker's written consent.** The fixture gives it. The law behind it is drip-v2's own reading and is not checked here.

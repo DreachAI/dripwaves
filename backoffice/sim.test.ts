@@ -146,6 +146,7 @@ export interface Check {
   withheld: bigint; recovery: bigint; held: boolean; paidOut?: boolean; taxed?: boolean; locked?: boolean; voided?: boolean; reimburse: bigint;
   /** The bank sent a deposit of this check back. */
   returned?: boolean;
+  voidedOn?: string;
   /** The overpaid week this check pays back. */
   source?: string;
   /** The opening balance on file the moment this check locked. A later correction does not reprint the stub. */
@@ -1974,6 +1975,7 @@ export class Simulation {
           paycheckId: check.id, changeId: this.press() }, "voided", a.mode);
         if (check.locked) this.payrollPosting(check, this.today(), -1n);
         check.voided = true;
+        check.voidedOn = this.today();
         const decision = this.recoveries.get(check.worker);
         if (decision) decision.balance += check.recovery;
         const reversals = await this.w.admin<{ gross: string; net: string }[]>`
@@ -1985,7 +1987,10 @@ export class Simulation {
       case "register": {
         const op = bo["backoffice.pay_register"];
         for (const [firm, fein] of this.firms) {
-          const expected = this.registerModel(this.checks.filter((c) => c.locked && this.person(c.worker).employer === firm),
+          // Like the ledger: a voided check stays on its pay date, and what takes it back is on the day of the void.
+          const rows = this.checks.filter((c) => c.locked && this.person(c.worker).employer === firm).flatMap((c) =>
+            c.voidedOn === undefined ? [c] : [{ ...c, voided: false }, { ...c, voided: false, payDate: c.voidedOn, gross: -c.gross, net: -c.net }]);
+          const expected = this.registerModel(rows,
             a.end, a.period, firm);
           const result = await this.plan(op, { employer: fein, year: a.end.slice(0, 4),
             quarter: a.period === "quarter" ? O.quarterOf(a.end).at(-1) : null });

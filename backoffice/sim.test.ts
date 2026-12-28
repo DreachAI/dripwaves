@@ -1129,6 +1129,7 @@ class Simulation {
     await this.w.seed.identity({ personId: contactId, kind: "email", handle: `${a.client}@client.example`, consent: "consented" });
     const { employerId } = matches[0]!;
     const op = bo["backoffice.draft_statement"], settle = backoffice.settles["backoffice.draft_statement"];
+    await this.w.seed.mailbox(STEVE_ID, { read_at: this.w.clock.now().toISOString() });
     const draft = () => this.timed(op.name, () => this.w.through(op, settle, { companyId, employerId, changeId }, STEVE));
     const first = await draft();
     if (!planned(first) || first.status !== "drafted") {

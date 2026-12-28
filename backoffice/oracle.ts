@@ -45,6 +45,7 @@ export function decimal(v: bigint, places = 2): string {
 export const cents = (v: string | Q) => rounded(typeof v === "string" ? q(v) : v, 2);
 export const money = (v: Q) => decimal(cents(v));
 export const qty = (v: Q) => decimal(rounded(v, 6), 6).replace(/\.?0+$/, "");
+export const BANK_FILE_MODIFIERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 export const nextDay = (day: string, n: number) => new Date(Date.parse(day) + n * 86_400_000).toISOString().slice(0, 10);
 
 export interface Work {

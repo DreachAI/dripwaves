@@ -116,7 +116,8 @@ export function decode(value: unknown): Workload {
       throw new Error("A dated bonus fixture must span both whole weeks of a biweekly run");
     if (a.kind === "recover" && ((a.choice ?? "later_pay") === "later_pay") !== (a.limit !== undefined))
       throw new Error("A recovery limit belongs only to a later-pay decision");
-    if ((a.mode === "stale" || a.expect !== undefined) && !["record", "bill", "pay"].includes(a.kind))
+    const exhausted = a.kind === "lock" && a.ach && a.expect === "ach_file_id_exhausted" && !a.mode;
+    if ((a.mode === "stale" || a.expect !== undefined) && !exhausted && !["record", "bill", "pay"].includes(a.kind))
       throw new Error(`${a.kind} does not accept a stale token or an expected refusal`);
     if (a.mode && (["tax", "export", "register", "certified", "ach"].includes(a.kind) ||
       (a.kind === "vendor" && !a.issue && !a.pay)))
@@ -667,6 +668,21 @@ function quarter(seed: number): Workload {
   return base(jobs, acts, { start, seed, workers, employers, clients, nativeOnboarding: true, biweeklyAnchor: "2027-01-03" });
 }
 
+function achLimit(): Workload {
+  const jobs = Array.from({ length: 37 }, (_, i) => ({ ...jobAt("PA", "20", "30", i + 1), worker: `worker-${i + 1}` }));
+  const last = jobs.at(-1)!;
+  return base(jobs, [
+    ...jobs.map((j) => record(full, { job: j.id })),
+    approved(jobs.map((j) => j.id)),
+    ...jobs.map((j): Act => ({ kind: "pay", client: j.client, end, payDate: "2026-12-23" })),
+    tax,
+    ...jobs.map((j): Act => ({ kind: "lock", client: j.client, end, ach: true,
+      ...(j === last && { expect: "ach_file_id_exhausted" }) })),
+    { kind: "lock", client: last.client, end, mode: replay },
+    { kind: "paper-check", client: last.client, end, worker: last.worker, number: "437", mode: replay },
+  ], { workers: jobs.map((j, i) => ({ id: j.worker, employer: "firm", bank: { account: `000${1100 + i}` } })) });
+}
+
 const mutations = [
   ["ot_seventh_day", "9", "I1"], ["gl_cash_leg", "receipt-reversal", "I8"],
   ["gl_noncash_settlement", "noncash", "I8"], ["gl_reversal_side", "sales-credit", "I8"],
@@ -679,6 +695,7 @@ const mutations = [
 export function plan(profile: string, seed: number, workers: number, weeks: number, which: string, self: boolean, custom?: unknown): Run[] {
   const get = (id: string): Run => {
     if (id === "race") return { id, workload: decode(race()) };
+    if (id === "ach-limit") return { id, workload: decode(achLimit()) };
     if (!Object.hasOwn(golden, id)) throw new Error(`Unknown case ${id}`);
     return { id, workload: decode(golden[id]) };
   };

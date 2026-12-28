@@ -282,7 +282,7 @@ class Simulation {
     const press = (opToSend = op, args = input) =>
       link ? this.w.link(opToSend as LinkOp<I, F, P>, args, link) : this.w.act(opToSend, args, STEVE);
     const send = () => this.timed(op.name, () => press());
-    const refused = mode === "stale" || !!want && want === "invalid_input";
+    const refused = mode === "stale" || want === "invalid_input" || want === "ach_file_id_exhausted";
     const before = refused ? await effects(this.w) : null;
     const burst = async () => {
       if (mode === "double") return Promise.all([press(), press()]);
@@ -1314,16 +1314,29 @@ class Simulation {
   async lock(a: Extract<Act, { kind: "lock" }>) {
     const target = this.payTarget(a.client, a.end);
     const run = await this.plan(bo["backoffice.pay_run"], target);
-    const offer = run.lockOffers.find((v) => !v.late && (!a.ach || !v.paper));
+    const exhausted = a.expect === "ach_file_id_exhausted";
+    const offer = run.lockOffers.find((v) => !v.late && (!a.ach || !v.paper || exhausted));
     if (!offer) throw new ProductFault(`backoffice.lock_paychecks: no offer: ${JSON.stringify(run.taxFindings)}`);
     const changeId = this.press();
-    const result = await this.plan(bo["backoffice.lock_paychecks"], {
+    const input = {
       ...target, changeId, paycheckIds: offer.paycheckIds, seen: offer.seen, ...(!a.ach && { paper: true }),
-    }, "locked", a.mode);
+    };
+    if (exhausted) {
+      const op = bo["backoffice.lock_paychecks"];
+      const files = await this.w.admin<{ modifier: string }[]>`
+        select data->>'modifier' as modifier from run
+        where workspace_id = ${this.w.workspaceId}::uuid and kind = 'ach_prepare' and data->>'modifier' is not null`;
+      this.check("I9", "bank file modifier pool saturates at 36 unique locks",
+        sorted([...O.BANK_FILE_MODIFIERS]), sorted(files.map((f) => f.modifier)), opKey(op.name));
+      this.check("I9", "exhaustion offers paper only", [true, true], [offer.paper, !!offer.filesUsed], opKey(op.name));
+      await this.call(op, input, a.expect);
+      return;
+    }
+    const result = await this.plan(bo["backoffice.lock_paychecks"], input, "locked", a.mode);
     if (a.ach) this.achIds.set(`${a.client}/${a.end}`, changeId);
     const justLocked = result.lockedIds.flatMap((id) => this.checksById.get(id) ?? []);
     this.check("I6", "lock conserves offered paycheck IDs", sorted(offer.paycheckIds), sorted(result.lockedIds));
-    if (offer.filesUsed) this.check("I9", "ACH file modifier available", "modifier available", offer.filesUsed);
+    if (a.ach && offer.filesUsed) this.check("I9", "ACH file modifier available", "modifier available", offer.filesUsed);
     for (const c of justLocked) {
       if (!c.locked) this.payrollPosting(c, this.today(), 1n);
       c.locked = true;

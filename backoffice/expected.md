@@ -88,6 +88,7 @@ Run from the `dripwaves` checkout:
 ./backoffice/run.sh --profile quarter --seed 1
 ./backoffice/run.sh --profile chaos --seed 101 --workers 25 --weeks 6
 ./backoffice/run.sh --profile scale --workers 3000 --weeks 1
+./backoffice/run.sh --case ach-limit
 ./backoffice/run.sh --custom-workload /path/to/out/1.min.json
 ```
 
@@ -115,3 +116,5 @@ invalid workload, invalid clock, missing result or lost runner is a harness erro
 calculations, ADP submissions and remote storage/notification delivery are not proven. The quarter changes
 the fixture SUTA rate from 3.1% to 2.4% on January 1 and checks which rate and prior-year totals reach the
 mocked provider; this is not a claim about the provider's tax computation.
+The ACH limit case starts with established bank accounts, locks 36 real same-day direct-deposit batches, checks
+that the 37th cannot change the books as ACH, then locks and pays it by paper. It does not contact a bank.

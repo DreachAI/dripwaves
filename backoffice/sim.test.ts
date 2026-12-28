@@ -11,7 +11,8 @@ import { planned, type LinkOp, type Op, type Plan, type Verdict } from "@drip/ba
 import { SESSION } from "@drip/base/pool";
 import { workerLane } from "@drip/base/question";
 import { seal } from "@drip/base/secret";
-import { blobStorage, CAST, STEVE, STEVE_ID, vault, vaultEnv, wordOf, type World } from "@drip/base/testkit/world";
+import { set as setSetting } from "@drip/platform/server";
+import { blobStorage, CAST, STEVE, STEVE_ID, TIM_ID, vault, vaultEnv, wordOf, type World } from "@drip/base/testkit/world";
 import * as ats from "@drip/ats/routes";
 import * as backoffice from "@drip/backoffice/routes";
 import { PAYROLL_OPENING_HEADER } from "@drip/backoffice/contract";
@@ -30,6 +31,9 @@ const clocked = { latitude: 40, longitude: -75, accuracy_m: 5 };
 const TAX = "POST /payroll/v2/paychecks-batch";
 const CALL_OFF = "I can't make it to my shift today.";
 const vertexIds = JSON.parse(fixtures.VAULT["vertex-identifiers"]);
+const RECRUITERS = { steve: STEVE_ID, tim: TIM_ID } as const;
+/** The bank every fixture worker starts with. */
+const ROUTING = "021000021";
 const sutaTaxIdByState = { ...vertexIds.sutaTaxIdByState, AK: "403", NV: "403", WA: "403" };
 const payrollVault = vault({
   ...fixtures.VAULT, [MODEL_KEYS.river]: "fixture-key", "kanmon-api-key": "fixture-key", "vertex-identifiers": JSON.stringify({
@@ -70,7 +74,7 @@ function addTo<K, V>(map: Map<K, V[]>, key: K, value: V) {
 const actInvariant: Record<Act["kind"], O.Invariant> = {
   record: "I6", "csv-hours": "I6", "reject-hours": "I10", punch: "I6", approve: "I6", question: "I6",
   attendance: "I13", "call-off": "I13", separate: "I12", opening: "I12",
-  "same-number": "I5", "ach-retry": "I9", "bank-wait": "I9", "ach-return-again": "I9",
+  "same-number": "I5", "ach-retry": "I9", "bank-wait": "I9", "ach-return-again": "I9", "new-bank": "I9", commissions: "I2",
   "opening-release": "I12", "opening-compare": "I12", "opening-review": "I12", "opening-correct": "I12", "opening-tax": "I12",
   "compare-payroll": "I5", "end-early": "I13", "new-hire": "I13", aca: "I13", eeo: "I13", "i9-copy": "I13", injury: "I13",
   unemployment: "I12", finance: "I2",
@@ -187,6 +191,7 @@ export class Simulation {
   /** Social Security wages for the year, as last sent to the tax provider, one per paycheck. */
   taxAsks: number[] = [];
   vendorPaid: string[] = [];
+  readonly placementFees: { day: string; amount: bigint }[] = [];
   hiredOn = "";
   readonly januaryProviderWorkers = new Set<string>();
   readonly probes: Awaited<ReturnType<typeof clocks>>[] = [];
@@ -281,6 +286,12 @@ export class Simulation {
   }
   check(invariant: O.Invariant, check: string, expected: unknown, actual: unknown, ...proved: string[]) {
     this.checked[invariant] = (this.checked[invariant] ?? 0) + 1;
+    // Nothing earns credit without being called in this same workload.
+    for (const key of proved) {
+      const [, group, name] = key.split("/");
+      if (group && ["operations", "links", "settles"].includes(group) && ![...this.measures.keys()].some((k) => k.split("#")[0] === name))
+        throw new Error(`I13: "${check}" credits ${key}, which this workload never called`);
+    }
     const ok = isDeepStrictEqual(expected, actual);
     if (!ok) this.findings.push({ invariant, check, expected: expected ?? null, actual: actual ?? null, step: this.step });
     for (const key of proved) this.mark(key, ok ? "PROVEN" : "FAIL");
@@ -469,6 +480,10 @@ export class Simulation {
       },
       ...(workload.workers.some((e) => e.bank) ? fixtures.ACH : {}),
     });
+    for (const { who, rate } of workload.commissions ?? []) {
+      const saved = await w.act(setSetting, { id: this.press(), accountId: RECRUITERS[who], key: "account.commission_rate", value: Number(rate), seen: null }, STEVE);
+      if (!planned(saved)) throw new Error(`commission rate for ${who}: ${wordOf(saved)}`);
+    }
     const earliest = workload.acts.reduce((min, a) => "end" in a && a.end < min ? a.end : min, this.today());
     const from = workload.nativeOnboarding ? this.today() : O.nextDay(earliest, -(workload.tenure ?? 60));
     const until = O.nextDay(this.today(), 450);
@@ -547,7 +562,7 @@ export class Simulation {
         ...(!j.unit || j.unit === "hour" ? {
           overtime_charge: O.money(O.by(O.q(j.bill), O.q("1.5"))), double_time_charge: O.money(O.by(O.q(j.bill), O.q(2))),
         } : { overtime_charge: null, double_time_charge: null }),
-        fee: null, fee_percent: null, fell_off: null, splits: [{ name: "Fixture", share: 100 }], installments: [],
+        fee: null, fee_percent: null, fell_off: null, splits: this.splits(), installments: [],
         ...(j.vendor ? { pay_to_id: must(this.clients.get(j.vendor), j.vendor) } : {}),
       };
       await this.plan(ao["ats.move"], { jobId, to: "placed", moves: [{ applicationId, seen: "sourced" }],
@@ -1034,12 +1049,17 @@ export class Simulation {
         type: direct ? "contingent" : "retained", placed_on: day, start_on: null, ends_on: null, guarantee_days: null, pay: null, charge: null,
         unit: null, overtime_charge: null,
         currency: "USD", fee: fixed((direct ? 1n : 2n) * O.cents(a.amount)), fee_percent: null, fell_off: null,
-        splits: [{ name: "Fixture", share: 100 }], installments: direct ? [] : [
+        splits: this.splits(), installments: direct ? [] : [
           { milestone: "retainer", amount: a.amount }, { milestone: "placement", amount: a.amount },
         ],
       },
     }, "moved");
+    this.placementFees.push({ day, amount: (direct ? 1n : 2n) * O.cents(a.amount) });
     await this.billFee(a, applicationId, a.amount, direct ? 1 : 2);
+  }
+  /** Who shares the commission on a placement, and how much of it. */
+  splits() {
+    return this.workload.commissions?.map(({ who, share }) => ({ name: who, share, memberAccountId: RECRUITERS[who] })) ?? [{ name: "Fixture", share: 100 }];
   }
   /** Bill each installment of one placement's fee, and find it in the fee list before and gone from it after. */
   async billFee(a: { client: string; as: string; mode?: Act["mode"] }, applicationId: string, amount: string, installments: number) {
@@ -1362,7 +1382,7 @@ export class Simulation {
       const bank = this.sickWeeks(worker)?.get(a.end);
       if (!bank) continue;
       const personId = this.people.get(worker.id), line = quoted.get(personId!);
-      this.check("I6", `sick leave bank: ${worker.id}`, bank.balance, this.shownSick(line), opKey("backoffice.sick_leave"));
+      this.check("I6", `sick leave bank: ${worker.id}`, bank.balance, this.shownSick(line), opKey(op.name));
       this.check("I6", `unfunded sick leave is held: ${worker.id}`, !bank.paid,
         run.held.flat().some((h) => h.personId === personId && /sick/i.test(h.reason)), opKey(op.name));
     }
@@ -1513,7 +1533,7 @@ export class Simulation {
       if (!bank) continue;
       const { paid } = await this.plan(bo["backoffice.pay_run"], target);
       this.check("I6", `sick leave bank on the stub: ${c.worker}`, bank.balance,
-        this.shownSick(paid.find((p) => p.id === c.id)?.stub), opKey("backoffice.sick_leave"));
+        this.shownSick(paid.find((p) => p.id === c.id)?.stub), opKey("backoffice.pay_run"));
     }
     if (this.workload.acts.some((act) => act.kind === "register")) {
       const locked = await this.plan(bo["backoffice.pay_run"], target);
@@ -1575,16 +1595,20 @@ export class Simulation {
     const expected = this.checks.filter((c) => c.end === a.end && c.client === a.client && c.locked && !c.voided).flatMap((c) => {
       const bank = this.person(c.worker).bank;
       if (!bank) return [];
-      const split = bank.split ? O.cents(bank.split) : 0n;
-      return [`${bank.account}:${fixed(c.net - split)}`, ...(split ? [`0002222:${fixed(split)}`] : [])];
+      const split = bank.split ? O.cents(bank.split) : 0n, routing = bank.routing ?? ROUTING;
+      return [`${routing}:${bank.account}:${fixed(c.net - split)}`, ...(split ? [`${ROUTING}:0002222:${fixed(split)}`] : [])];
     });
     if (a.prenote) {
       this.check("I9", "prenote amounts and accounts",
         sorted((this.jobsByClient.get(a.client) ?? []).flatMap(({ worker }) => {
           const bank = this.person(worker).bank;
-          return bank ? [bank.account, ...(bank.split ? ["0002222"] : [])] : [];
-        })), sorted(parsed.batches.flatMap((b) => b.entries).filter((e) => e.amount === 0n).map((e) => e.account)), route, lane);
-    } else this.check("I9", "direct deposits by account", sorted(expected), sorted(deposits.map((e) => `${e.account}:${fixed(e.amount)}`)), route, lane);
+          return bank ? [`${bank.routing ?? ROUTING}:${bank.account}`, ...(bank.split ? [`${ROUTING}:0002222`] : [])] : [];
+        })), sorted(parsed.batches.flatMap((b) => b.entries).filter((e) => e.amount === 0n).map((e) => `${e.routing}:${e.account}`)), route, lane);
+    } else this.check("I9", "direct deposits by bank and account", sorted(expected), sorted(deposits.map((e) => `${e.routing}:${e.account}:${fixed(e.amount)}`)), route, lane);
+    // The hash a bank adds up again: the first eight digits of every routing number, from the fixture and not the file.
+    if (!a.prenote && !parsed.batches.some((b) => b.entries.some((e) => e.amount === 0n))) this.check("I9", "NACHA entry hash and credit total",
+      [String(expected.reduce((n, line) => n + BigInt(line.slice(0, 8)), 0n) % 10_000_000_000n), fixed(expected.reduce((n, line) => n + O.cents(line.split(":")[2]!), 0n))],
+      [String(parsed.hash), fixed(parsed.credit)], route, lane);
     if (!a.prenote && !a.voidFile && !a.returned && !a.sent) return;
     const input = { runId };
     const download = bo["backoffice.download_ach"], settle = backoffice.settles["backoffice.download_ach"];
@@ -1608,6 +1632,12 @@ export class Simulation {
       this.check("I9", "a voided bank file leaves its paychecks unpaid", owed.map((c) => [c.id, fixed(c.net)]),
         owed.map((c) => [c.id, paid.find((p) => p.id === c.id)?.owedUsd ?? null]), opKey("backoffice.void_ach"));
       return;
+    }
+    if (!a.prenote) {
+      const { paid } = await show(), sent = this.checks.filter((c) => c.end === a.end && c.client === a.client && c.locked && !c.voided && this.person(c.worker).bank);
+      this.check("I9", "a deposit marked sent leaves nothing owed", sent.map((c) => [c.id, "0.00"]),
+        sent.map((c) => [c.id, paid.find((p) => p.id === c.id)?.owedUsd ?? null]), opKey("backoffice.mark_ach_sent"));
+      for (const c of sent) c.paidOut = !a.returned;
     }
     if (!a.returned || !deposits.length) return;
     const entry = must(deposits.find((p) => p.account === "0002222") ?? deposits[0], "ACH deposit");

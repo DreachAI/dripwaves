@@ -411,6 +411,10 @@ export function nacha(text: string) {
   return { batches: files, ...total };
 }
 
+/** One recruiter's share of the commission on one amount: amount × rate % × share %, rounded to the cent on its own. */
+export const commission = (basis: bigint, rate: string, share: number) =>
+  rounded(by(by(fraction(basis, 1n), q(rate)), fraction(BigInt(share), 10_000n)), 0);
+
 export function wh347(work: readonly Work[], end: string, earned: bigint, fringe: bigint, deductions: bigint) {
   const days = hourBands(work, end).map(({ date, regular, overtime, double }) =>
     ({ date, straight: qty(regular), overtime: qty(plus(overtime, double)) }));
@@ -443,7 +447,7 @@ const surface = {
       post preview_weeks publish publish_report_page record_claim record_hours record_leave release_hours_billing
       remind_approvers remind_worker remove remove_attendance report_page report_rows resend_booking schedule
       scorecard scorecards screen_answers screen_shortlist screens send_placement_text set_stages share_portal
-      share_scorecard skip_waiting start_call_list start_screener submit submitted_cards tag team_report waiting workspace_report`,
+      share_scorecard start_call_list start_screener submit submitted_cards tag team_report workspace_report`,
     links: `clock clock_language offer offer_letter portal portal_approve portal_approve_all portal_order portal_vendor
       punch rate request_deletion sign_eligibility submittal worker_credential`,
     publics: "apply careers request_clock_code verify_clock_code worker_link",

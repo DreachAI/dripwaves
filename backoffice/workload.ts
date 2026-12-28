@@ -17,6 +17,8 @@ const worker = z.strictObject({
   id: key, employer: key, contractor: z.boolean().optional(),
   deduction: z.strictObject({ installment: nonnegative, cap: nonnegative.optional(), annual: nonnegative.optional() }).optional(),
   bank: z.strictObject({ account: z.string().regex(/^\d{4,17}$/), split: nonnegative.optional(),
+    /** Another bank, once a worker corrects their account. */
+    routing: z.string().regex(/^\d{9}$/).optional(),
     /** The bank has not tested this account yet. */
     untested: z.literal(true).optional() }).optional(),
   /** Track this worker's sick leave bank. `opening` is what the previous payroll provider left them. */
@@ -42,7 +44,8 @@ export const GUARDED = ["backoffice.issue_paychecks", "backoffice.lock_paychecks
   "backoffice.issue_invoice", "backoffice.issue_invoice#receipt", "backoffice.issue_invoice#writeoff", "backoffice.give_back_deduction",
   "backoffice.resolve_overpayment", "backoffice.edit_payroll", "backoffice.adjust_sick_balance", "backoffice.pay_run", "backoffice.pay_register",
   "backoffice.sick_leave", "backoffice.unemployment_claims", "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax",
-  "backoffice.hours", "backoffice.invoice_pdf", "backoffice.preview_invoice_credit"] as const;
+  "backoffice.hours", "backoffice.invoice_pdf", "backoffice.preview_invoice_credit", "backoffice.invoices", "backoffice.vendor_bills",
+  "backoffice.export_accounting", "backoffice.invoice_aging"] as const;
 const guarded = { client: key, end: day, worker: key, invoice: key.optional(), ops: z.array(z.enum(GUARDED)).min(1) };
 const step = <const K extends string, T extends z.ZodRawShape>(kind: K, fields: T) => z.strictObject({
   kind: z.literal(kind), at: at.optional(), mode: z.enum(["replay", "double", "stale", "barrier"]).optional(),
@@ -75,6 +78,10 @@ const acts = z.discriminatedUnion("kind", [
   step("same-number", { job: key, other: key, end: day }),
   step("bank-wait", { client: key, end: day }),
   step("ach-return-again", { client: key, end: day }),
+  /** The worker's account is corrected. The old one stays closed. */
+  step("new-bank", { worker: key, routing: z.string().regex(/^\d{9}$/), account: z.string().regex(/^\d{4,17}$/) }),
+  /** What each recruiter earned. `unpaid` means no paycheck is locked yet, so nothing is earned on hours. */
+  step("commissions", { from: day, through: day, unpaid: z.literal(true).optional() }),
   step("end-early", { job: key, cause: z.enum(["quit"]) }),
   step("new-hire", { from: day, through: day, state }),
   step("aca", { month: day }),
@@ -142,6 +149,7 @@ const workload = z.strictObject({
   employers: z.array(employer).min(1), clients: z.array(client), workers: z.array(worker), jobs: z.array(job),
   acts: z.array(acts).min(1), unshifted: z.literal(true).optional(), biweeklyAnchor: day.optional(),
   nativeOnboarding: z.literal(true).optional(),
+  commissions: z.array(z.strictObject({ who: z.enum(["steve", "tim"]), share: z.number().int().min(1).max(100), rate: nonnegative })).min(1).optional(),
   sickSize: z.enum(["1–4", "5–99", "100+"]).optional(),
   /** Days each worker was employed before the first week, 60 unless a rule needs longer service. */
   tenure: z.number().int().min(1).max(400).optional(),
@@ -183,7 +191,7 @@ export function decode(value: unknown): Workload {
     if ((a.mode === "stale" || a.expect !== undefined) && !exhausted && !["record", "bill", "pay"].includes(a.kind))
       throw new Error(`${a.kind} does not accept a stale token or an expected refusal`);
     if (a.mode && (["tax", "export", "register", "certified", "ach", "no-meal-offer", "report", "bank-wait", "ach-retry", "same-number",
-      "opening-compare", "opening-review", "opening-tax", "compare-payroll", "ach-return-again", "aca", "eeo", "i9-copy", "finance", "new-hire",
+      "opening-compare", "opening-review", "opening-tax", "compare-payroll", "ach-return-again", "new-bank", "commissions", "aca", "eeo", "i9-copy", "finance", "new-hire",
       "refuse-roles", "refuse-workspace", "refuse-links", "refuse-state", "refuse-frequency"].includes(a.kind) ||
       (a.kind === "vendor" && !a.issue && !a.pay)))
       throw new Error(`${a.kind} has no press for ${a.mode}`);
@@ -535,6 +543,27 @@ Object.assign(golden, {
     { kind: "paper-check", client: "client-1", end, worker: "pat", number: "303", mode: replay },
     { kind: "report", of: "payroll-clients", end }, book,
   ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111" } }] }),
+  // The new account is tested on next week's file. Only then may last week's returned pay go there.
+  "ach-redeposit": base([jobAt("PA", "20", "30")], [
+    record(full, { end: week0, at: closes(week0) }), { ...approved(), end: week0 }, { ...pay, end: week0, payDate: "2026-12-16" }, tax, { ...lock, end: week0, ach: true },
+    { kind: "ach", client: "client-1", end: week0, payDate: "2026-12-16", prepared: "2026-12-14", returned: true },
+    { kind: "new-bank", worker: "pat", routing: "026009593", account: "0003333" },
+    record(full, { at: open }), approved(), { ...pay, payDate: "2026-12-22" }, tax, { ...lock, ach: true },
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-22", prepared: "2026-12-21", prenote: true },
+    { kind: "paper-check", client: "client-1", end, worker: "pat", number: "304", mode: replay },
+    { ...lock, end: week0, ach: true, at: noon("2026-12-28") }, { kind: "ach-retry", client: "client-1", end: week0 },
+    { kind: "ach", client: "client-1", end: week0, payDate: "2026-12-16", prepared: "2026-12-28", sent: true },
+    { kind: "report", of: "payroll-clients", end: week0 }, { kind: "report", of: "payroll-clients", end },
+    { kind: "export", from: "2026-12-14", through: "2026-12-28", at: noon("2026-12-29") },
+  ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111" } }] }),
+  "commissions": base([jobAt("PA", "20.55", "31.15")], [
+    record(full), approved(), issue(), { kind: "commissions", from: "2026-12-21", through: "2026-12-23", unpaid: true },
+    { ...pay, payDate: "2026-12-21" }, tax, lock,
+    { kind: "fee", client: "client-2", worker: "pat", amount: "5000.55", as: "direct", terms: "direct" },
+    { kind: "credit", invoice: "invoice", as: "credit", amount: "150" },
+    { kind: "commissions", from: "2026-12-21", through: "2026-12-23" },
+  ], { clients: [{ id: "client-1", tax: "6" }, { id: "client-2" }],
+    commissions: [{ who: "steve", share: 60, rate: "7.5" }, { who: "tim", share: 40, rate: "5" }] }),
   "opening": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], [
     record(full, { end: week0, at: closes(week0) }), record(full, { end: week0, job: "job-2", at: closes(week0) }), { ...approved(["job-1", "job-2"]), end: week0 },
     { kind: "opening", job: "job-1", day: week0, wages: "184100" },
@@ -582,7 +611,7 @@ const trespass = (kind: "refuse-roles" | "refuse-workspace", after: Act[] = []):
   return base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], [
     record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]),
     refuse(["backoffice.issue_invoice", "backoffice.issue_paychecks", "backoffice.edit_payroll", "backoffice.adjust_sick_balance",
-      "backoffice.pay_run", "backoffice.sick_leave", "backoffice.hours", "backoffice.unemployment_claims"]),
+      "backoffice.pay_run", "backoffice.unemployment_claims"]),
     issue(), refuse(["backoffice.issue_invoice#receipt", "backoffice.issue_invoice#writeoff", "backoffice.invoice_pdf",
       "backoffice.preview_invoice_credit"], { invoice: "invoice" }),
     { ...pay, payDate: "2026-12-23" }, { ...pay, client: "client-2", payDate: "2026-12-21" }, tax,
@@ -590,7 +619,9 @@ const trespass = (kind: "refuse-roles" | "refuse-workspace", after: Act[] = []):
     { ...lock, ach: true }, { ...lock, client: "client-2" },
     { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21" },
     refuse(["backoffice.void_paycheck", "backoffice.download_ach", "backoffice.mark_ach_sent", "backoffice.give_back_deduction",
-      "backoffice.pay_register", "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax"]),
+      "backoffice.pay_register", "backoffice.tax_owed", "backoffice.hours",
+      // Another workspace asks these in guards-reports, where the firm has sick leave and the days they cover are over.
+      ...(kind === "refuse-roles" ? ["backoffice.sick_leave", "backoffice.download_accounting", "backoffice.sales_tax"] as const : [])]),
     { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21", sent: true }, refuse(["backoffice.reverse_payment"]),
     refuse(["backoffice.mark_paycheck_paid_by_check"], { client: "client-2", worker: "sam" }),
     { kind: "paper-check", client: "client-2", end, worker: "sam", number: "501" },
@@ -634,6 +665,14 @@ Object.assign(golden, {
     ...nationwide.map((j) => record(full, { job: j.id, end: week2, at: closes(week2) })), { ...approved(everyone), end: week2 },
     { ...pay, end: week2, payDate: "2026-12-28" }, tax, { ...lock, end: week2 }, { kind: "register", end: "2026-12-31", period: "year" },
   ], { biweeklyAnchor: week2 }),
+  "guards-reports": base([jobAt("CA", "20", "30"), { ...jobAt("PA", "40", "100", 2), worker: "sam", vendor: "vendor" }], [
+    record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]), issue(), { kind: "bill", client: "client-2", end, as: "theirs" },
+    { kind: "vendor", company: "vendor", invoice: "theirs", end, issue: true }, { ...pay, payDate: "2026-12-21" }, tax, lock,
+    { kind: "refuse-workspace", client: "client-1", end, worker: "pat", at: noon("2026-12-23"), ops: ["backoffice.pay_register", "backoffice.tax_owed",
+      "backoffice.invoices", "backoffice.vendor_bills", "backoffice.sales_tax", "backoffice.export_accounting", "backoffice.download_accounting",
+      "backoffice.invoice_aging", "backoffice.sick_leave", "backoffice.pay_run", "backoffice.hours", "backoffice.unemployment_claims"] },
+  ], { employers: cedar, clients: [{ id: "client-1", tax: "6" }, { id: "client-2" }, { id: "vendor", vendorTerms: 7 }], zone: "America/Los_Angeles", tenure: 120,
+    workers: [{ id: "pat", employer: "firm", sick: { place: "CA", opening: "7" } }, { id: "sam", employer: "firm" }] }),
   "guards-frequency": base([jobAt("PA", "20", "30")], [{ kind: "refuse-frequency", anchor: week2 }]),
 } satisfies Record<string, Workload>);
 

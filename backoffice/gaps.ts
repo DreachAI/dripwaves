@@ -14,7 +14,7 @@ import type { Act } from "./workload.ts";
 export type Gap<K extends Act["kind"]> = (s: Simulation, a: Extract<Act, { kind: K }>) => Promise<void>;
 type Gaps = { [K in GapKind]: Gap<K> };
 type GapKind = "report" | "release-billing" | "sick-adjust" | "unpaid-leave" | "no-meal-offer" | "give-back" | "convert"
-  | "same-number" | "ach-retry" | "bank-wait" | "ach-return-again" | "opening-release" | "opening-compare" | "opening-review" | "opening-correct"
+  | "same-number" | "ach-retry" | "bank-wait" | "ach-return-again" | "new-bank" | "commissions" | "opening-release" | "opening-compare" | "opening-review" | "opening-correct"
   | "opening-tax" | "compare-payroll" | "end-early" | "new-hire" | "aca" | "eeo" | "i9-copy" | "injury" | "unemployment" | "finance";
 
 type ReportAct = Extract<Act, { kind: "report" }>;
@@ -194,12 +194,26 @@ const reports: Record<ReportAct["of"], (s: Simulation, a: ReportAct) => Promise<
   },
   async "ai-review"(s, a) {
     const op = bo["backoffice.review_pay_run_hours"], target = s.payTarget(must(a.client, "client"), must(a.end, "week"));
-    const show = () => s.plan(bo["backoffice.pay_run"], target);
+    const show = () => s.plan(bo["backoffice.pay_run"], target), asked = "POST /v1/chat/completions";
+    const saved = () => s.w.admin<{ company: string; week: string; status: string }[]>`
+      select data->>'company_id' as company, data->>'week_ending' as week, status from run where kind = 'pay_review'`;
     const offer = (await show()).reviewOffer;
     if (!offer) throw new ProductFault(`${op.name}: no review offer`);
     await s.plan(op, offer, "requested", "replay");
     for (let i = 0; i < 4; i++) await s.w.tick(0);
-    s.check("I6", "requested review answer is shown once (model mocked)", AI_REVIEW, (await show()).review?.answer?.summary ?? null, opKey(op.name));
+    // What we ask and save is ours to check. The answer is a fake's, so none of this earns PROVEN.
+    const weeks = new Map<string, O.Q>();
+    for (const x of s.sheets.values()) if (x.approved && x.end === a.end && s.job(x.job).client === a.client) {
+      const { worker } = s.job(x.job);
+      weeks.set(worker, O.plus(weeks.get(worker) ?? O.q(0), O.sum(x.days.map(O.q))));
+    }
+    const sent = s.vertex.sent(asked).map((body) => (JSON.parse(body) as { messages: { content: string }[] }).messages.map((m) => m.content).join("\n"))
+      .filter((text) => text.includes("Review payroll hours"));
+    const data = sent.map((text) => JSON.parse(must(/<data>(.*)<\/data>/s.exec(text)?.[1], "review data")) as { workers: { personId: string; hours: string }[] });
+    s.check("I6", "the review asks once, for every worker's exact hours", [[...weeks].map(([w, h]) => [s.people.get(w), O.qty(h)]).sort()],
+      data.map((d) => d.workers.map((w) => [w.personId, O.qty(O.q(w.hours))]).sort()));
+    s.check("I6", "one review is saved for the client's week", [{ company: target.companyId, week: a.end, status: "done" }], (await saved()).map((row) => ({ ...row })));
+    s.check("I6", "the fake's answer reaches the screen", AI_REVIEW, (await show()).review?.answer?.summary ?? null);
     s.mark(O.capability("backoffice", "routes", "run.pay_review"), "MOCKED (not proven)");
   },
 };
@@ -220,7 +234,7 @@ async function correct(s: Simulation, job: string, wages: string, reviewed: Revi
   const op = bo["backoffice.correct_payroll_opening"], view = bo["backoffice.payroll_opening_correction"];
   const { worker, file, who } = openingOf(s, job), gross = O.cents(wages), paid = paidSince(s, worker, file.cutoff);
   s.check("I12", "opening correction moves year-to-date pay by exactly the difference",
-    [fixed((s.openings.get(worker)?.gross ?? 0n) + paid), fixed(gross + paid)], [usd(reviewed.before.grossUsd), usd(reviewed.after.grossUsd)], opKey(view.name), ...proved);
+    [fixed((s.openings.get(worker)?.gross ?? 0n) + paid), fixed(gross + paid)], [usd(reviewed.before.grossUsd), usd(reviewed.after.grossUsd)], ...proved);
   const input = { ...who, corrected: reviewed.corrected, seen: reviewed.seen, reason: "Provider's final register", changeId: s.press() };
   await s.plan(op, input, "edited", mode);
   await s.denied(op, { ...input, changeId: s.press() }, "conflict", { label: "a correction reviewed before the last one is refused" });
@@ -326,6 +340,37 @@ export const gaps: Gaps & Partial<Record<Exclude<Act["kind"], GapKind>, undefine
     await s.denied(op, { kind: "returned", runId, workerId: entry.workerId, returnedOn: s.today(), reason: "R01 fixture NSF", changeId: s.press() },
       "conflict", { label: "one bank entry comes back once", invariant: "I9" });
   },
+  async "new-bank"(s, a) {
+    const op = bo["backoffice.edit_payroll"], worker = s.person(a.worker), personId = s.people.get(a.worker);
+    await s.plan(op, { changeId: s.press(), personId, fein: s.firms.get(worker.employer), taxId: null, seen: null,
+      payroll: { is_1099: false, home_address: fixtures.PAYROLL.home_address, w4: fixtures.PAYROLL.w4 },
+      bankAccount: { routing: a.routing, account: a.account, type: "checking" } }, "edited");
+    s.workers.set(a.worker, { ...worker, bank: { account: a.account, routing: a.routing } });
+  },
+  async commissions(s, a) {
+    const op = bo["backoffice.commissions"], plan = must(s.workload.commissions, "commission split");
+    const inside = (day: string) => a.from <= day && day <= a.through;
+    // Hours earn on what a client is billed without sales tax, less the wages of that week. A credit takes its part back.
+    const hours = [...s.bills.values()].filter((b) => s.invoiced.has(`${b.client}/${b.end}`) && inside(b.amounts[0]!.day)).map((b) => b.subtotal -
+      (b.subtotal < 0n ? 0n : s.checks.filter((c) => c.client === b.client && c.end === b.end && c.locked && !c.voided).reduce((n, c) => n + c.gross - c.reimburse, 0n)));
+    const fees = s.placementFees.filter((f) => inside(f.day)).map((f) => f.amount);
+    const shown = await s.plan(op, { fromDay: a.from, throughDay: a.through }, "commissions");
+    if (a.unpaid) {
+      s.check("I2", "nothing is earned on hours nobody is paid for", [plan.map(() => "Not paid yet"), plan.map(() => null)],
+        [shown.missing.map((m) => m.reason), shown.csv.slice(1).map((row) => row[7])], opKey(op.name));
+      return;
+    }
+    const earned = (rows: readonly bigint[], rate: string, share: number) => rows.map((basis) => O.commission(basis, rate, share));
+    const total = (rows: readonly bigint[]) => fixed(rows.reduce((n, v) => n + v, 0n));
+    const lines = plan.flatMap(({ who, share, rate }) => [["fee", fees], ["hours", hours]].flatMap(([kind, rows]) => (rows as bigint[]).map((basis) =>
+      [kind, fixed(basis), who, String(share), rate, fixed(O.commission(basis, rate, share))].join(" "))));
+    s.check("I2", "every commission line: amount, recruiter, share, rate and dollars", lines.sort(),
+      shown.csv.slice(1).map((row) => [row[1], fixed(O.cents(row[2] ?? "0")), row[4], row[5], row[6], row[7]].join(" ")).sort(), opKey(op.name));
+    s.check("I2", "commission by recruiter: fees, hours and total", plan.map(({ who, share, rate }) =>
+      [who, total(earned(fees, rate, share)), total(earned(hours, rate, share)), total(earned([...fees, ...hours], rate, share))]).sort(),
+    shown.currencies.flatMap((c) => c.recruiters.map((r) => [r.recruiter, r.fees, r.hours, r.commission])).sort(), opKey(op.name));
+    s.check("I2", "no commission is left unresolved", [], shown.missing.map((m) => m.reason), opKey(op.name));
+  },
   async "opening-release"(s, a) {
     const op = bo["backoffice.release_opening_week"], { who } = openingOf(s, a.job), target = s.payTarget(s.job(a.job).client, a.end);
     const show = async () => {
@@ -379,7 +424,7 @@ export const gaps: Gaps & Partial<Record<Exclude<Act["kind"], GapKind>, undefine
       }),
     };
     const reviewed = await s.plan(view, { ...who, revisionId: shown.revisionId, figures: { ytd: figures, qtd: figures } }, "shown");
-    await correct(s, a.job, a.wages, reviewed as unknown as Reviewed, a.mode);
+    await correct(s, a.job, a.wages, reviewed as unknown as Reviewed, a.mode, opKey(view.name));
   },
   /** The tax itself is mocked. What the product tells the provider about earlier wages is not. */
   async "opening-tax"(s, a) {

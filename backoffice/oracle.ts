@@ -1,7 +1,7 @@
 /** Books derived from declared work and money movements, never from the product's calculation helpers. */
 export const MOCKS = "Vertex payroll tax: MOCKED (not proven). ADP filings: MOCKED (not proven).";
 export type Invariant = `I${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13}`;
-export interface Finding { invariant: Invariant; check: string; expected: unknown; actual: unknown; step?: number }
+export interface Finding { invariant: Invariant; check: string; expected: unknown; actual: unknown; step?: number; exact?: string }
 export type Coverage = "PROVEN" | "EXERCISED_ONLY" | "EXPECTED_REFUSAL" | "MOCKED (not proven)"
   | "NOT_IMPLEMENTED" | "NOT_RUN" | "FAIL";
 
@@ -79,7 +79,7 @@ export function hourBands(work: readonly Work[], weekEnd: string, straight = fal
       const seventh = !straight && i === 6 && daysWorked === 7 &&
         (r.state === "CA" || (r.state === "KY" && order(total, q(40)) > 0n));
       const daily = straight ? null : seventh ? q(0) : r.state === "CA" || r.state === "AK" ||
-        (r.state === "NV" && order(q(r.pay), q(18)) < 0n) ? q(8) : r.state === "CO" ? q(12) : null;
+        (r.state === "NV" && order(plus(q(r.pay), q(r.shiftPay ?? "0")), q(18)) < 0n) ? q(8) : r.state === "CO" ? q(12) : null;
       const dtAfter = !straight && r.state === "CA" ? q(seventh ? 8 : 12) : null;
       const end = plus(dailyHours, hours);
       const double = dtAfter === null ? zero : minus(over(end, dtAfter), over(dailyHours, dtAfter));
@@ -98,23 +98,39 @@ export function hourBands(work: readonly Work[], weekEnd: string, straight = fal
 export function payroll(
   work: readonly Work[],
   weekEnd: string,
-  opts: { contractor?: boolean; bonus?: string; fixedWeekPay?: { amount: string; covers: string } } = {},
+  opts: { contractor?: boolean; bonus?: string; reimburse?: bigint; leave?: bigint;
+    fixedWeekPay?: { amount: string; covers: string; exempt?: boolean } } = {},
 ) {
-  const bands = hourBands(work, weekEnd, opts.contractor);
+  const bands = hourBands(work, weekEnd, opts.contractor || opts.fixedWeekPay?.exempt);
   const hours = sum(bands.map((r) => q(r.hours)));
   const ordinary = sum(bands.map((r) => r.dayRate && q(r.hours)[0] ? q(r.pay) : by(q(r.hours), q(r.pay))));
   const differential = sum(bands.map((r) => by(q(r.hours), q(r.shiftPay ?? "0"))));
   const extra = plus(differential, q(opts.bonus ?? "0"));
   const fixedRate = opts.fixedWeekPay ? divided(q(opts.fixedWeekPay.amount), q(opts.fixedWeekPay.covers)) : null;
-  const basis = fixedRate && opts.fixedWeekPay && hours[0]
-    ? plus(q(opts.fixedWeekPay.amount), by(fixedRate, over(hours, q(opts.fixedWeekPay.covers)))) : ordinary;
+  const basis = fixedRate && opts.fixedWeekPay && hours[0] ? plus(q(opts.fixedWeekPay.amount),
+    opts.fixedWeekPay.exempt ? zero : by(fixedRate, over(hours, q(opts.fixedWeekPay.covers)))) : ordinary;
   const straight = plus(basis, extra);
   const rate = hours[0] ? fixedRate ? plus(fixedRate, divided(extra, hours)) : divided(straight, hours) : zero;
   const regular = sum(bands.map((r) => r.regular));
   const overtime = sum(bands.map((r) => r.overtime));
   const double = sum(bands.map((r) => r.double));
   const premium = by(rate, plus(by(half, overtime), double));
-  return { hours, regular, overtime, double, rate, differential, premium, gross: cents(plus(straight, premium)) };
+  const exact = plus(plus(straight, premium), q(decimal((opts.reimburse ?? 0n) + (opts.leave ?? 0n))));
+  // Narrow secondary policy prediction, not a tolerance or a replacement for
+  // exact. Exclude day/salary/contractor or mixed daily-rule cases unless their
+  // hourly rounding can be derived from this model without another assumption.
+  const regimes = new Set(work.map(({ state }) => ["CA", "AK", "CO", "NV", "KY"].includes(state) ? state : "federal"));
+  const ceiling = !opts.fixedWeekPay && !opts.contractor && !work.some((r) => r.dayRate) &&
+    regimes.size === 1 && !(regimes.has("CA") && q(opts.bonus ?? "0")[0])
+    ? cents(plus(minus(exact, premium), plus(by(ceilCent(by(half, rate)), overtime), by(ceilCent(rate), double))))
+    : null;
+  return { hours, regular, overtime, double, rate, differential, premium, exact, gross: cents(exact), ceiling };
+}
+
+function ceilCent([n, d]: Q): Q { return fraction((n * 100n + d - 1n) / d, 100n); }
+export function ceilingOnly(exact: Q, predicted: bigint | null, actual: bigint) {
+  const delta = actual - cents(exact);
+  return actual === predicted && delta >= 1n && delta <= 12n;
 }
 
 export function invoiceTax(bill: Q, cost: Q, percent: string, basis: "gross" | "pa_service_fee") {

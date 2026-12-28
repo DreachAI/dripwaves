@@ -47,6 +47,26 @@ const plants: Record<string, readonly [file: string, from: string, to: string]> 
     "? straightLines(card.lines)",
     "? card.lines",
   ],
+  double_pay: [
+    "backoffice/store/paycheck.ts",
+    "kind text, code text, amount numeric, week_ending date, data jsonb)\n    returning id",
+    "kind text, code text, amount numeric, week_ending date, data jsonb)\n    cross join (values (0), (1)) as duplicate(copy)\n    returning id",
+  ],
+  lost_replay_guard: [
+    "backoffice/ops/issuePaychecks.ts",
+    "  if (record !== undefined) {",
+    "  if (record !== undefined && false) {",
+  ],
+  sales_tax_or_credit: [
+    "backoffice/invoicePart.ts",
+    "amount: share(tax.amount, credited?.tax),",
+    'amount: "0.00",',
+  ],
+  year_rollover: [
+    "backoffice/store/paycheckHistory.ts",
+    "and k.pay_date >= ${span.from}::date and k.pay_date < ${span.until}::date",
+    "and k.pay_date < ${span.until}::date",
+  ],
 };
 
 function replaceOnce(code: string, from: string, to: string, label: string): string {

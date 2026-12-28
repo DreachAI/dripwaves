@@ -2,7 +2,7 @@
 # 0: reconciled; 1: product mismatch or surviving mutation; 2: harness/coverage error.
 set -euo pipefail
 sim=$(cd "$(dirname "$0")" && pwd)
-repo=$HOME/src/drip-v2
+source_repo=$HOME/src/drip-v2
 ref=origin/main profile=quick seed=1 workers=16 weeks=4 case_id= custom= self=0
 usage() {
   echo 'Usage: backoffice/run.sh [--ref origin/main] [--profile quick|quarter|chaos|scale] [--seed N] [--workers N] [--weeks N] [--custom-workload file.json] [--case CASE_ID] [--self-test]'
@@ -25,7 +25,9 @@ done
 [[ -z $case_id || $case_id =~ ^[a-z0-9-]+$ ]] || bad "invalid case ID"
 [[ $seed =~ ^(0|[1-9][0-9]{0,9})$ && $workers =~ ^[1-9][0-9]{0,3}$ && $weeks =~ ^[1-9][0-9]?$ ]] ||
   bad "seed, workers and weeks must be nonnegative seed / positive sizes"
-((seed <= 4294967292 && workers <= 1000 && weeks <= 52)) || bad "workload size/seed exceeds limit"
+((seed <= 4294967292 && workers <= 3000 && weeks <= 52)) || bad "workload size/seed exceeds limit"
+budget=${SIM_SHRINK_ATTEMPTS:-32}
+[[ $budget =~ ^(0|[1-9][0-9]{0,2})$ ]] || bad "SIM_SHRINK_ATTEMPTS must be 0–999"
 [[ -z $custom || -f $custom ]] || bad "workload file not found"
 if [[ $self == 1 && ( -n $custom || -n $case_id ) ]] || [[ -n $custom && -n $case_id ]]; then
   bad "choose just one of --self-test, --custom-workload, and --case"
@@ -37,31 +39,36 @@ if grep -Eq '\b(import|require)\b' "$sim/oracle.ts"; then bad "oracle.ts must be
 
 out=$(mktemp -d /tmp/opencode/backoffice.XXXXXX) || bad "cannot make artifact directory"
 tree=$out/tree
+repo=$out/git
 mkdir "$out/out" || bad "cannot make replay directory"
 cleanup() {
   local status=$?
   trap - EXIT
-  if [[ -e $tree/.git ]] && ! git -C "$repo" worktree remove --force "$tree"; then status=2; fi
+  rm -rf -- "$tree" "$repo" || status=2
   if ((status > 2)); then status=2; fi
   if ((status == 2)); then echo "HARNESS_ERROR: see $out/run.log" >&2; fi
   exit "$status"
 }
 trap cleanup EXIT
 echo "Artifacts: $out"
-git -C "$repo" fetch --quiet origin main || bad "cannot fetch drip-v2"
+# Borrow the local object store read-only. Fetch and populate the detached tree in
+# the artifact directory; do not even change refs/worktree metadata in ~/src/drip-v2.
+git clone --quiet --shared --mirror "$source_repo" "$repo" || bad "cannot borrow drip-v2 objects"
+upstream=$(git -C "$source_repo" remote get-url origin) || bad "cannot read drip-v2 upstream"
+git -C "$repo" fetch --quiet --no-tags "$upstream" +refs/heads/main:refs/remotes/origin/main || bad "cannot fetch drip-v2"
 sha=$(git -C "$repo" rev-parse --verify --end-of-options "$ref^{commit}") || bad "cannot resolve $ref"
 [[ $sha =~ ^[0-9a-f]{40}$ ]] && git -C "$repo" merge-base --is-ancestor "$sha" origin/main ||
   bad "$ref is not on drip-v2 origin/main"
 git -C "$repo" worktree add --quiet --detach "$tree" "$sha" || bad "cannot create detached checkout"
 overlay=$tree/wiring/test/sim
 mkdir "$overlay" || bad "overlay path exists at $sha"
-cp "$sim"/{box.sh,vitest.config.ts,workload.ts,oracle.ts,sim.test.ts} "$overlay/" || bad "cannot overlay simulation"
+cp "$sim"/box.sh "$sim"/*.ts "$overlay/" || bad "cannot overlay simulation"
 if [[ -n $custom ]]; then cp "$custom" "$overlay/custom.json" || bad "cannot stage workload"; fi
 waves=$(git -C "$sim" rev-parse HEAD) || bad "cannot read dripwaves HEAD"
 if [[ -n $(git -C "$sim" status --porcelain -- .) ]]; then waves="$waves-dirty"; fi
 (
   cd "$tree"
-  testbox run --cores 4 -- bash wiring/test/sim/box.sh "$sha" "$profile" "$seed" "$workers" "$weeks" "${case_id:--}" "$self"
+  testbox run --cores 4 -- bash wiring/test/sim/box.sh "$sha" "$profile" "$seed" "$workers" "$weeks" "${case_id:--}" "$self" "$budget"
 ) >"$out/run.log" 2>&1 && remote=0 || remote=$?
 
 python3 -c '
@@ -70,7 +77,7 @@ import json, pathlib, sys
 folder, sha, waves, profile, remote = sys.argv[1:]
 out = pathlib.Path(folder)
 stamp = "Vertex payroll tax: MOCKED (not proven). ADP filings: MOCKED (not proven)."
-plan, complete, results, errors = [], [], [], []
+plan, complete, results, errors, container, telemetry = [], [], [], [], [], {}
 for line in (out / "run.log").read_text(errors="replace").splitlines():
     prefix, _, text = line.partition(" ")
     try:
@@ -80,8 +87,20 @@ for line in (out / "run.log").read_text(errors="replace").splitlines():
             results.append(json.loads(text))
         elif prefix == "SIM_COMPLETE":
             complete.append(text)
+        elif prefix == "SIM_CONTAINER":
+            container.append(text)
+        elif prefix == "SIM_JOB_ERROR":
+            errors.append(f"Shard process failed: {text}")
+        elif line.startswith("{"):
+            event = json.loads(line)
+            if event.get("event") == "operation" and isinstance(event.get("statements"), int):
+                op = telemetry.setdefault(event.get("name", "unknown"), {"calls": 0, "max": 0, "over": 0})
+                op["calls"] += 1
+                op["max"] = max(op["max"], event["statements"])
+                op["over"] += int(event.get("over", False) is True)
     except json.JSONDecodeError:
-        errors.append(f"Invalid {prefix} record")
+        if prefix.startswith("SIM_"):
+            errors.append(f"Invalid {prefix} record")
 
 by_id = {r["id"]: r for r in results}
 if (
@@ -125,7 +144,16 @@ for r in results:
         inv = f["invariant"]
         expected, actual = (json.dumps(f[k], ensure_ascii=False) for k in ("expected", "actual"))
         at = " (act {})".format(f["step"] + 1) if f.get("step", -1) >= 0 else ""
-        lines.append(f"- {inv} {key}{at}: expected `{expected}`, actual `{actual}`")
+        fraction = f.get("exact")
+        exact = f" (exact `{fraction}`)" if fraction else ""
+        lines.append(f"- {inv} {key}{at}: expected `{expected}`{exact}, actual `{actual}`")
+    ceiling = r.get("ceiling_only", [])
+    if ceiling:
+        lines.append(f"- Ceiling-only observations: {len(ceiling)} (exact fractions; +1 to +12 cents; no underpayment).")
+    if r.get("blocked"):
+        lines.append("- Dependent acts blocked: {}. See report.json.".format(len(r["blocked"])))
+    if r.get("candidateError"):
+        lines.append("- Reducer candidate error: " + r["candidateError"])
     if not plant:
         for key, value in r["coverage"].items():
             if priority.index(value) > priority.index(coverage.get(key, "NOT_RUN")) or key not in coverage:
@@ -134,17 +162,24 @@ for r in results:
         workloads.append(work)
         if name.isascii() and all(c.isalnum() or c in "_-" for c in name):
             save(f"out/{name}.json", work)
-        if r.get("minimal") is not None:
-            minimum = r["minimal"]
-            seed = minimum["seed"]
-            save(f"out/{seed}.min.json", minimum)
-            signature = r["minimized"]
-            lines.append("- Replay: `out/{}.min.json` ({} {}, {} acts; {} candidates)".format(
-                seed, signature["invariant"], signature["check"], len(minimum["acts"]), signature["attempts"]))
+        made_primary = False
+        for i, trial in enumerate(r.get("minima", []), 1):
+            minimum = trial["workload"]
+            if minimum is None:
+                lines.append("- {}: no reduced repro verified ({} trials; original `{}`).".format(
+                    trial["group"], trial["attempts"], f"out/{name}.json"))
+                continue
+            path = "out/{}{}.min.json".format(minimum["seed"], f"-{i}" if made_primary else "")
+            made_primary = True
+            save(path, minimum)
+            lines.append("- Replay: `{}` ({}; {} acts, {} trials{}).".format(
+                path, trial["group"], len(minimum["acts"]), trial["attempts"], ", bounded" if trial["exhausted"] else ""))
     if r.get("metrics"):
-        meters = r["metrics"].values()
-        lines.append("- Measured {} operation calls/groups; {} SQL statements; largest operation p95 {} ms.".format(
-            sum(m["calls"] for m in meters), sum(m["sql"] for m in meters), max(m["p95_ms"] for m in meters)))
+        lines += ["", "| Operation | Calls/groups | p50 ms | p95 ms | Client SQL | p95 SQL |", "|---|---:|---:|---:|---:|---:|"]
+        lines += ["| {} | {} | {} | {} | {} | {} |".format(op, m["calls"], m["p50_ms"], m["p95_ms"], m["sql"], m["p95_sql"])
+                  for op, m in sorted(r["metrics"].items())]
+    if r.get("resources"):
+        lines.append("- All observed client SQL: {clientStatements}; Node max RSS: {rssMaxKiB} KiB.".format(**r["resources"]))
     if r.get("checked"):
         lines.append("- Comparisons: " + ", ".join(f"{k} ×{v}" for k, v in sorted(r["checked"].items(), key=lambda item: int(item[0][1:]))))
     lines.append("")
@@ -153,12 +188,18 @@ code = 2 if errors else 1 if fail else 0
 verdict = ("PASS", "FAIL", "HARNESS_ERROR")[code]
 if errors:
     lines += ["## Harness errors", "", *[f"- {e}" for e in errors], ""]
+lines += ["## Container resources", "", *[f"- `{m}`" for m in container], ""]
+over = [(name, m) for name, m in sorted(telemetry.items()) if m["over"]]
+if over:
+    lines += ["## Product SQL budget telemetry", "", "The live `over` flag is advisory, not a forced abort.", "",
+              "| Operation | Flagged/total | Max product statements |", "|---|---:|---:|",
+              *["| {} | {}/{} | {} |".format(name, m["over"], m["calls"], m["max"]) for name, m in over], ""]
 lines += ["## Capability coverage", "", "A PROVEN row covers the independently reconciled output in this workload, not every branch of the capability.", "",
           "| Capability | Status |", "|---|---|",
           *[f"| {key} | {value} |" for key, value in sorted(coverage.items())], ""]
 lines.insert(4, f"**{verdict}**")
 save("report.json", dict(stamp=stamp, verdict=verdict, dripV2=sha, dripwaves=waves, profile=profile,
-                         errors=errors, coverage=coverage, mutation=mutation, results=results))
+                          errors=errors, coverage=coverage, mutation=mutation, results=results, container=container, telemetry=telemetry))
 save("workload.json", workloads[0] if len(workloads) == 1 else workloads)
 (out / "report.md").write_text("\n".join(lines))
 print(stamp)

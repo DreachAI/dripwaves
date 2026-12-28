@@ -81,14 +81,31 @@ Run from the `dripwaves` checkout:
 ```sh
 ./backoffice/run.sh --self-test
 ./backoffice/run.sh --profile quick
-./backoffice/run.sh --profile chaos --seed 1 --workers 16 --weeks 4
+./backoffice/run.sh --profile quarter --seed 1
+./backoffice/run.sh --profile chaos --seed 101 --workers 25 --weeks 6
+./backoffice/run.sh --profile scale --workers 3000 --weeks 1
 ./backoffice/run.sh --custom-workload /path/to/out/1.min.json
 ```
 
-`--case 9a` selects one case. `--ref` pins an ancestor of live `drip-v2 origin/main`.
+`--case 9a` selects one case. `--ref` pins an ancestor of live `drip-v2 origin/main`;
+the latter is fetched into a disposable Git mirror, never into the source checkout.
 Each run prints its local artifact directory. `report.json` holds each comparison, per-operation latency/SQL counts,
-the reference SHA, and coverage; `report.md` is the readable verdict. For a campaign, `workload.json` contains
-the complete set and `out/seed-N.json` contains a single replayable workload. A failing generated job writes
-`out/N.min.json` for the reported invariant, reduced by replaying candidates against new databases and clocks.
+the reference SHA, coverage, memory peaks, and the product's SQL-budget flags. `report.md` is the readable verdict.
+`workload.json` contains the complete set and `out/seed-N.json` contains a single replayable workload. The reducer
+prioritizes failures outside gross pricing, tries candidates against fresh PostgreSQL/Node processes, and saves
+verified smaller `out/N.min.json` (and numbered siblings). It reports unmatched or budget-limited groups and
+retains the original replay. `SIM_SHRINK_ATTEMPTS` is a per-seed candidate budget (default 32).
+
+`ceiling_only` is not a pass band: the oracle retains the unrounded rational, and the posted amount must match
+the independently calculated cent-up hourly premium and exceed the exact rounded amount by 1–12 cents.
+Underpayments, bigger or unexplained deltas, and failures of other invariants remain findings.
+
+Quarter uses one roster, 14 workweeks and a January close in one financial database. Scale uses one unshifted
+PG18 shard, 500 workers per client at most, and real transaction limits. Chaos runs four seeds in fresh shards;
+one uses the real clock and waits on PostgreSQL lock contention at `World.midway`, not elapsed sleeps. Clock
+offsets disable only PG session timeouts for the shifted shards. The write fingerprint tallies committed,
+changed rows, not table contents; it does not claim to detect outside services or unlogged side effects.
+
 `NOT_RUN` means no evidence; `EXERCISED_ONLY` never asserts financial correctness. An unknown capability,
-invalid workload, invalid clock, missing result or lost runner is a harness error, not a green test.
+invalid workload, invalid clock, missing result or lost runner is a harness error, not a green test. Vertex
+calculations, ADP submissions and remote storage/notification delivery are not proven.

@@ -1208,7 +1208,7 @@ const attacks = (): Record<string, Workload> => ({
     record(full, { end: week2, at: noon("2026-12-28") }), { ...approved(), end: week2 }, record(full, { at: undefined }), approved(),
     { ...issue(), as: "untouched" }, { ...issue(), end: week2, as: "too-high" },
     record(weekdays([8, 8]), { end: week2, at: undefined }), { ...approved(), end: week2 }, { ...issue(), end: week2, as: "corrected" },
-    probe("surfaces", { invoice: "untouched" }),
+    probe("surfaces", { invoice: "untouched" }), { ...receipt, at: undefined, invoice: "untouched", amount: "1000" },
   ]),
   "attack-26-moved-week-hours": base([jobAt("PA", "20", "30")], [
     { kind: "move-site", job: "job-1", from: addDay(end, -3), state: "OH", at: open }, record(nine, { at: undefined }), approved(), pay, tax, lock,

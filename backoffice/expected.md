@@ -228,7 +228,7 @@ the setup is new but the rule is not.
 | 22 preview-parity, one-claim, employer-books | What a preview shows is what the press saves, to the cent. Two identical presses at once save one row. Cedar and Birch each have a ledger that balances alone. | One press, one result |
 | 23 same-day-overtime | Eight clients buy the same week: 39 h at 35.00 and 8 h at 52.00 on two jobs of one worker, both worked on the last day. Nothing says which came last, so any one order is fine, but all eight must be billed **the same**. | Same work, same price |
 | 24 credit-tax-cents | 40 h and 42 h at 50.00 plus 6%. A 50.00 credit returns 6% of 50.00, **3.00**. | "The invoice's tax is credited proportionally" (drip-v2's own field note) |
-| 25 correction-stays-put | Two unpaid invoices of 1,000.00. The second week falls from 40 h to 16 h, 600.00 less. The first invoice still has **1,000.00** open and the client owes 1,400.00. | A correction belongs to the week it corrects |
+| 25 correction-stays-put | Two unpaid invoices of 1,000.00. The second week falls from 40 h to 16 h, 600.00 less. The first invoice still has **1,000.00** open, the client owes 1,400.00, and a 1,000.00 payment of the first invoice is accepted. | A correction belongs to the week it corrects |
 | 26 moved-week-hours | 45 h in a week with a move from PA to OH on Thursday: 40 h regular and **5 h** overtime, 950.00. | 29 CFR 778.110 |
 
 ## Danger room

@@ -1,0 +1,96 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { defineConfig } from "vitest/config";
+
+const root = resolve(import.meta.dirname, "../../..");
+const plant = process.env.SIM_PLANT ?? "-";
+
+const plants: Record<string, readonly [file: string, from: string, to: string]> = {
+  ot_seventh_day: ["wages/contract/overtime.ts", "const seventhDay = seventh && day === 6;", "const seventhDay = false;"],
+  gl_cash_leg: [
+    "backoffice/accounting.ts",
+    'postings: [posting(account, "debit", paid), posting("receivable", "credit", paid)],',
+    'postings: [...(account === "cash" ? [] : [posting(account, "debit", paid)]), posting("receivable", "credit", paid)],',
+  ],
+  gl_noncash_settlement: [
+    "backoffice/accounting.ts",
+    'CLIENT_APPLIED[entryKind === "write_off" || entryKind === "msp_fee" ? entryKind : "payment"];',
+    'CLIENT_APPLIED.payment;',
+  ],
+  gl_reversal_side: [
+    "backoffice/accounting.ts",
+    'posting("receivable", earlier ? "credit" : "debit", money.gross)',
+    'posting("receivable", "debit", money.gross)',
+  ],
+  ach_banking_day: [
+    "backoffice/contract/ach.ts",
+    "const scheduled = bankingDayBy(payDay);",
+    "const scheduled = payDay;",
+  ],
+  vendor_due_date: [
+    "backoffice/store/vendorBill.ts",
+    "coalesce(o.due_on, o.days_after_client_paid +",
+    "coalesce(o.due_on, (1 + o.days_after_client_paid) +",
+  ],
+  payment_reversal_sign: [
+    "backoffice/store/payment.ts",
+    "${undo.paidOn}::date, u.currency, -u.amount,",
+    "${undo.paidOn}::date, u.currency, u.amount,",
+  ],
+  deduction_cap: [
+    "backoffice/payDeductions.ts",
+    "const lifetime = capRoom(deduction.cap_usd, priorTaken?.lifetimeUsd, installment);",
+    "const lifetime = installment;",
+  ],
+  contractor_multiple: [
+    "backoffice/payLines.ts",
+    "? straightLines(card.lines)",
+    "? card.lines",
+  ],
+};
+
+function replaceOnce(code: string, from: string, to: string, label: string): string {
+  const at = code.indexOf(from);
+  if (at < 0 || code.indexOf(from, at + from.length) !== -1) {
+    throw new Error(`${label}: expected exactly one production match`);
+  }
+  return code.slice(0, at) + to + code.slice(at + from.length);
+}
+
+const timeout = [
+  "export const SESSION = {\n  jit: \"off\",\n  statement_timeout: 15_000,\n  lock_timeout: 3_000,\n  idle_in_transaction_session_timeout: 15_000,\n} as const;",
+  "export const SESSION = { jit: \"off\", statement_timeout: 0, lock_timeout: 0, idle_in_transaction_session_timeout: 0 } as const;",
+] as const;
+const shifted = process.env.SIM_SHIFTED_CLOCK === "1";
+if (plant !== "-" && !Object.hasOwn(plants, plant)) throw new Error(`Unknown SIM_PLANT ${plant}`);
+const mutation = plants[plant];
+const changes = shifted ? [["base/pool.ts", ...timeout] as const] : [];
+const transforms: readonly (readonly [string, string, string])[] = mutation ? [...changes, mutation] : changes;
+for (const [file, from, to] of transforms) replaceOnce(readFileSync(resolve(root, file), "utf8"), from, to, file);
+
+export default defineConfig({
+  root,
+  plugins: [
+    {
+      name: "backoffice-sandbox-memory-only",
+      enforce: "pre",
+      transform(code, id) {
+        const path = id.split("?")[0];
+        const found = transforms.find(([file]) => path === resolve(root, file));
+        if (!found) return;
+        const changed = replaceOnce(code, found[1], found[2], found[0]);
+        if (found === mutation && process.env.SIM_MUTATION_LOG) writeFileSync(process.env.SIM_MUTATION_LOG, plant);
+        return { code: changed, map: null };
+      },
+    },
+  ],
+  test: {
+    include: ["wiring/test/sim/sim.test.ts"],
+    // Vitest 5's source-keyed on-disk transform cache otherwise crosses plant and clock modes.
+    fsModuleCache: false,
+    pool: "forks",
+    maxWorkers: 1,
+    testTimeout: 600_000,
+    hookTimeout: 30_000,
+  },
+});

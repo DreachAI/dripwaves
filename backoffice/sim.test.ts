@@ -190,17 +190,18 @@ class Simulation {
       : [await send(), undefined];
     const word = wordOf(first);
     if (mode === "double") {
-      this.check("I10", `${op.name}: double response`, [want, want], [word, wordOf(must(second, "second press"))], key);
+      if (!this.check("I10", `${op.name}: double response`, [want, want], [word, wordOf(must(second, "second press"))]))
+        this.mark(key, "FAIL");
       const changeId = (input as { changeId?: string }).changeId;
-      if (changeId && planned(first)) this.check("I10", `${op.name}: double commits one change`, 1,
-        await this.w.count`change where id = ${changeId}::uuid`, key);
+      if (changeId && planned(first) && !this.check("I10", `${op.name}: double commits one change`, 1,
+        await this.w.count`change where id = ${changeId}::uuid`)) this.mark(key, "FAIL");
     }
     if (mode === "replay" || mode === "double") {
       const state = await this.w.admin.unsafe(snapshots);
       const again = wordOf(await send());
       const after = await this.w.admin.unsafe(snapshots);
-      this.check("I10", `${op.name}: same changeId has no second effect`, { word, unchanged: true },
-        { word: again, unchanged: isDeepStrictEqual(state, after) }, key);
+      if (!this.check("I10", `${op.name}: same changeId has no second effect`, { word, unchanged: true },
+        { word: again, unchanged: isDeepStrictEqual(state, after) })) this.mark(key, "FAIL");
     }
     if (mode === "stale") {
       const refused = this.check("I10", `${op.name}: stale token has no effect`, { word: want, unchanged: true },
@@ -693,7 +694,11 @@ class Simulation {
         [O.qty(classified.regular), O.qty(O.plus(classified.overtime, classified.double))],
         [O.qty(O.q(line.hours.regular)), O.qty(O.q(line.hours.overtime))], opKey(op.name));
     }
-    if (run.checks.length === 0 || !run.issue) return;
+    if (run.checks.length === 0 || !run.issue) {
+      this.check("I5", "pay act has checks and an issue offer", { checks: true, offer: true },
+        { checks: run.checks.length > 0, offer: Boolean(run.issue) }, opKey(op.name));
+      return;
+    }
     const input = { ...run.issue, changeId: this.press(),
       ...(a.payDate ? { confirmed: true } : {}), ...(a.mode === "stale" ? { seen: "0".repeat(64) } : {}) };
     if (a.mode === "stale" || a.expect && a.expect !== "issued") {

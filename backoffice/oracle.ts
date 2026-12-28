@@ -98,30 +98,34 @@ export function hourBands(work: readonly Work[], weekEnd: string, straight = fal
 export function payroll(
   work: readonly Work[],
   weekEnd: string,
-  opts: { contractor?: boolean; bonus?: string; reimburse?: bigint; leave?: bigint;
+  opts: { contractor?: boolean; bonus?: string; earnedBonus?: Q; reimburse?: bigint; leave?: bigint; mealCount?: number;
     fixedWeekPay?: { amount: string; covers: string; exempt?: boolean } } = {},
 ) {
   const bands = hourBands(work, weekEnd, opts.contractor || opts.fixedWeekPay?.exempt);
   const hours = sum(bands.map((r) => q(r.hours)));
   const ordinary = sum(bands.map((r) => r.dayRate && q(r.hours)[0] ? q(r.pay) : by(q(r.hours), q(r.pay))));
   const differential = sum(bands.map((r) => by(q(r.hours), q(r.shiftPay ?? "0"))));
-  const extra = plus(differential, q(opts.bonus ?? "0"));
+  const bonus = q(opts.bonus ?? "0");
+  const earned = opts.earnedBonus ?? bonus;
   const fixedRate = opts.fixedWeekPay ? divided(q(opts.fixedWeekPay.amount), q(opts.fixedWeekPay.covers)) : null;
   const basis = fixedRate && opts.fixedWeekPay && hours[0] ? plus(q(opts.fixedWeekPay.amount),
     opts.fixedWeekPay.exempt ? zero : by(fixedRate, over(hours, q(opts.fixedWeekPay.covers)))) : ordinary;
-  const straight = plus(basis, extra);
-  const rate = hours[0] ? fixedRate ? plus(fixedRate, divided(extra, hours)) : divided(straight, hours) : zero;
+  const straight = plus(basis, plus(differential, bonus));
+  const premiumBasis = plus(differential, earned);
+  const rate = hours[0] ? fixedRate ? plus(fixedRate, divided(premiumBasis, hours)) :
+    divided(plus(basis, premiumBasis), hours) : zero;
   const regular = sum(bands.map((r) => r.regular));
   const overtime = sum(bands.map((r) => r.overtime));
   const double = sum(bands.map((r) => r.double));
   const premium = by(rate, plus(by(half, overtime), double));
-  const exact = plus(plus(straight, premium), q(decimal((opts.reimburse ?? 0n) + (opts.leave ?? 0n))));
+  const meal = by(rate, q(opts.mealCount ?? 0));
+  const exact = plus(plus(plus(straight, premium), meal), q(decimal((opts.reimburse ?? 0n) + (opts.leave ?? 0n))));
   // Narrow secondary policy prediction, not a tolerance or a replacement for
   // exact. Exclude day/salary/contractor or mixed daily-rule cases unless their
   // hourly rounding can be derived from this model without another assumption.
   const regimes = new Set(work.map(({ state }) => ["CA", "AK", "CO", "NV", "KY"].includes(state) ? state : "federal"));
   const ceiling = !opts.fixedWeekPay && !opts.contractor && !work.some((r) => r.dayRate) &&
-    regimes.size === 1 && !(regimes.has("CA") && q(opts.bonus ?? "0")[0])
+    regimes.size === 1 && !(regimes.has("CA") && (earned[0] || opts.mealCount))
     ? cents(plus(minus(exact, premium), plus(by(ceilCent(by(half, rate)), overtime), by(ceilCent(rate), double))))
     : null;
   return { hours, regular, overtime, double, rate, differential, premium, exact, gross: cents(exact), ceiling };

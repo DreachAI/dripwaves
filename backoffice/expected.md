@@ -68,6 +68,10 @@ W-2 hourly nonexempt unless said, workweek starting Monday, pay rounded to the c
 | dst-week | 01:00 EST to 04:00 EDT is two elapsed hours; Sunday 20:15–22:15 EDT is also two hours even though it is Monday UTC. Sunday gets all four hours: **120.00** gross, **180.00** bill. | [NIST U.S. daylight saving time](https://www.nist.gov/pml/time-and-frequency-division/popular-links/daylight-saving-time-dst) |
 | state-rules | AK: 40 h at $20 and 2 OT → **860.00** gross / **1,290.00** bill. CO: 36 h at $20 and 3 OT → **810.00 / 1,215.00**. NV: 44 h at $16, ten daily OT hours (more than four weekly OT hours) → **784.00 / 1,470.00**. KY: 36 h at $20 and six on the seventh day → **900.00 / 1,350.00**. | State overtime references below |
 | race | 40 × $20 = **800.00** gross; 40 × $30 = **1,200.00** A/R. Approval, issue and pay are double-pressed at the real clock; a stale edit may not replace 40 hours with 45. | Fixture rates and one change key / one commit |
+| quarter bonus (seed 1) | Two weeks at $21 and 50 hours each. The $200 nondiscretionary bonus is paid on the second week but adds $100/50 to each week's regular rate. Each week earns $1,050 straight + $115 premium, and the bonus is posted once: **$2,530.00** on the biweekly check. | [29 CFR 778.209](https://www.ecfr.gov/current/title-29/section-778.209) |
+| quarter CA meal (seed 1) | Eight worked hours at $24 with no meal + one confirmed hour at $24 = **$216.00** in that workweek, still only eight worked hours. | California meal-period FAQ above |
+| quarter recovery (seed 1) | Three $28 corrections to already paid work. Payroll takes at most $20 of the first debt per check; the second is recorded as outside cash, not a change to taxable wages; the third is waived. | Fixture rate and recorded recovery choices |
+| chaos scoped reissue | On the corrected OH line, three additional hours at $53 add **$159.00** and only that line's **$15.00** concession is reversed. Other workers' unchanged lines are not reversed. | Fixture split by document line; not a tolerance |
 
 The seeded schedule includes federal rates and state thresholds: [AK Stat. 23.10.060](https://www.akleg.gov/basis/statutes.asp#23.10.060),
 [Colorado COMPS orders](https://cdle.colorado.gov/dlss/comps-order), [Nevada NRS 608.018](https://www.leg.state.nv.us/nrs/nrs-608.html#NRS608Sec018),
@@ -108,4 +112,6 @@ changed rows, not table contents; it does not claim to detect outside services o
 
 `NOT_RUN` means no evidence; `EXERCISED_ONLY` never asserts financial correctness. An unknown capability,
 invalid workload, invalid clock, missing result or lost runner is a harness error, not a green test. Vertex
-calculations, ADP submissions and remote storage/notification delivery are not proven.
+calculations, ADP submissions and remote storage/notification delivery are not proven. The quarter changes
+the fixture SUTA rate from 3.1% to 2.4% on January 1 and checks which rate and prior-year totals reach the
+mocked provider; this is not a claim about the provider's tax computation.

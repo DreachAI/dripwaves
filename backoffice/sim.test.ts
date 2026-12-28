@@ -30,9 +30,10 @@ const MOCK_TAX = 4250n;
 const MOCK_EMPLOYER_TAX = 868n;
 const CALL_OFF = "I can't make it to my shift today.";
 const vertexIds = JSON.parse(fixtures.VAULT["vertex-identifiers"]);
+const sutaTaxIdByState = { ...vertexIds.sutaTaxIdByState, AK: "403", NV: "403" };
 const payrollVault = vault({
   ...fixtures.VAULT, [MODEL_KEYS.river]: "fixture-key", "vertex-identifiers": JSON.stringify({
-    ...vertexIds, sutaTaxIdByState: { ...vertexIds.sutaTaxIdByState, AK: "403", NV: "403" },
+    ...vertexIds, sutaTaxIdByState,
   }),
 });
 const SETTINGS = {
@@ -71,7 +72,7 @@ const actInvariant: Record<Act["kind"], O.Invariant> = {
   w4: "I5", i9: "I13", "job-premium": "I1", rate: "I1", "move-site": "I2",
   bill: "I2", credit: "I3", fee: "I2", receipt: "I4", "undo-receipt": "I4", writeoff: "I4", refund: "I4",
   export: "I8", aging: "I4", "review-week": "I13", wc: "I8",
-  pay: "I6", redate: "I12", discard: "I6", tax: "I5", lock: "I5", "paper-check": "I5", recover: "I5",
+  pay: "I6", redate: "I12", discard: "I6", tax: "I5", lock: "I5", "paper-check": "I5", recover: "I5", meal: "I1",
   void: "I6", ach: "I9", vendor: "I7", register: "I12", certified: "I11",
 };
 
@@ -118,6 +119,7 @@ interface Card {
 }
 interface Sheet {
   job: string; end: string; revision: string; days: string[]; shifts: boolean; bonus: string; approved: boolean;
+  bonusFrom?: string;
   reimburse?: bigint;
   leave?: { amount: bigint; hours: string; origin: "sick" | "prenatal" };
 }
@@ -159,11 +161,15 @@ class Simulation {
   readonly recoveries = new Map<string, { sourceEnd: string; sourcePayDate: string; limit: bigint; balance: bigint }>();
   readonly bills = new Map<string, Bill>();
   readonly vendorIssued = new Map<string, string>();
+  readonly meals = new Map<string, Set<string>>();
+  readonly outside = new Map<string, { day: string; amount: bigint }[]>();
   readonly invoiced = new Map<string, O.Billing>();
+  readonly concessions = new Map<string, Map<string, { subtotal: bigint; tax: bigint; work: O.Billing }>>();
   readonly receipts = new Map<string, { id: string; client: string; parts: O.ArMovement[]; invoices: string[] }>();
   readonly movements = new Map<string, O.ArMovement[]>();
   readonly postings: { day: string; account: string; delta: bigint }[] = [];
   readonly openings = new Map<string, { day: string; gross: bigint; net: bigint }>();
+  readonly januaryProviderWorkers = new Set<string>();
   readonly probes: Awaited<ReturnType<typeof clocks>>[] = [];
   queryCount = 0;
   peakSampledRss = 0;
@@ -197,6 +203,29 @@ class Simulation {
           choices: [{ message: { content: JSON.stringify({ kind: "call_off", quote: CALL_OFF, confidence: 1 }) } }],
           usage: { prompt_tokens: 20, completion_tokens: 10 },
         }),
+      } : {}),
+      ...(workload.nativeOnboarding ? {
+        [TAX]: async (req: Request) => {
+          const { paychecks } = await req.clone().json() as {
+            paychecks: { employee: { employeeId: string; payPeriod: { payDate: string } };
+              jurisdictions?: { taxRecordIdentifier: { taxIdentifierId: string }; experienceRate?: number }[];
+              aggregatedTaxes: { aggregationType: string }[] }[];
+          };
+          const ids = new Set(Object.values(sutaTaxIdByState));
+          for (const p of paychecks) {
+            const { employeeId, payPeriod: { payDate } } = p.employee;
+            const january = payDate.startsWith("2027"), expected = january ? .024 : .031;
+            const rates = [...new Set((p.jurisdictions ?? []).flatMap(({ taxRecordIdentifier, experienceRate }) =>
+              ids.has(taxRecordIdentifier.taxIdentifierId) && experienceRate !== undefined ? [experienceRate] : []))];
+            this.check("I12", "SUTA override follows the check's tax year (provider mocked)", [expected], rates);
+            if (january && !this.januaryProviderWorkers.has(employeeId)) {
+              this.check("I12", "first January tax request has no prior-year YTD taxes (provider mocked)", 0,
+                p.aggregatedTaxes.filter((t) => t.aggregationType === "YearToDate").length);
+              this.januaryProviderWorkers.add(employeeId);
+            }
+          }
+          return fixtures.calculate(req);
+        },
       } : {}),
       ...(workload.acts.some((a) => a.kind === "tax" && a.retry) ? {
         [TAX]: [new Response(null, { status: 429, headers: { "retry-after": "1800" } }),
@@ -349,13 +378,13 @@ class Simulation {
     if (register && firms.length === 1 && !firms[0]!.fein) firms[0]!.fein = "12-3456789";
     for (const { id, fein } of firms) this.firms.set(id, fein);
     const states = ["PA", "CA", "CO", "AK", "NV", "OH", "TX", "KY", "NY"];
-    const rates = Object.fromEntries(states.map((s) => [s, "3.1"]));
     const years = new Set([this.today().slice(0, 4), ...workload.acts.flatMap((a) => [
       ...(a.at ? [a.at.slice(0, 4)] : []), ...("end" in a ? [a.end.slice(0, 4)] : []),
       ...("payDate" in a && a.payDate ? [a.payDate.slice(0, 4)] : []),
     ])]);
     const suta = { accounts: Object.fromEntries(states.map((s) => [s, "17-1234567"])),
-      ...Object.fromEntries([...years].map((y) => [y, rates])) };
+      ...Object.fromEntries([...years].map((y) => [y, Object.fromEntries(states.map((s) =>
+        [s, workload.nativeOnboarding && y === "2027" ? "2.4" : "3.1"]))])) };
     w.env({ ...vaultEnv(), VERTEX_PAYROLL_URL: "https://payroll-test.vertexcloud.com/payroll", PUBLIC_URL: "https://app.example",
       ...(workload.nativeOnboarding && { TWILIO_ACCOUNT_SID: "AC", TWILIO_AUTH_TOKEN: "SK", TWILIO_API_KEY_SID: "SK" }) });
     await w.seed.workspacePatch({
@@ -502,6 +531,7 @@ class Simulation {
       });
     });
     return { work, bonus: fixed(sheets.reduce((sum, s) => sum + O.cents(s.bonus), 0n)),
+      datedBonuses: sheets.flatMap(({ bonus, bonusFrom, end }) => bonusFrom ? [{ from: bonusFrom, end, bonus: O.q(bonus) }] : []),
       leave: sheets.reduce((sum, s) => sum + (s.leave?.amount ?? 0n), 0n),
       reimburse: sheets.reduce((sum, s) => sum + (s.reimburse ?? 0n) +
         (s.days.some((h) => O.q(h)[0]) ? O.cents(this.job(s.job).allowance ?? "0") : 0n), 0n) };
@@ -512,7 +542,8 @@ class Simulation {
     const job = this.job(a.job);
     const alternate = this.card(a.job).alternateClassId;
     const adjustments = [
-      ...(a.bonus ? [{ kind: "bonus", amount: a.bonus }] : []),
+      ...(a.bonus ? [{ kind: "bonus", amount: a.bonus,
+        ...(a.bonusFrom && { earned: { from_day: a.bonusFrom, through_day: a.end } }) }] : []),
       ...(a.reimburse ? Object.entries(a.reimburse).map(([kind, amount]) =>
         ({ kind: kind === "perDiem" ? "per_diem" : kind, amount, billable: false })) : []),
       ...(a.reimburse && job.allowance ?
@@ -531,7 +562,7 @@ class Simulation {
     if (a.mode === "stale" || !planned(result)) return;
     this.newest.set(a.job, changeId);
     this.sheets.set(key, { job: a.job, end: a.end, revision: changeId, days: a.days, shifts: a.shifts ?? false,
-      bonus: a.bonus ?? prev?.bonus ?? "0", approved: false,
+      bonus: a.bonus ?? prev?.bonus ?? "0", bonusFrom: a.bonus ? a.bonusFrom : prev?.bonusFrom, approved: false,
       reimburse: a.reimburse ? Object.values(a.reimburse).reduce((n, x) => n + O.cents(x), 0n) : prev?.reimburse,
       leave: a.leave && { origin: a.leave.origin, hours: a.leave.hours, amount: O.cents(O.by(O.q(a.leave.hours),
         O.q(must(this.card(a.job).terms.findLast((term) => term.from <= a.leave!.date), "leave rate").pay))) } });
@@ -564,7 +595,7 @@ class Simulation {
     let last = openingId;
     if (a.live) {
       await send({ kind: "in", changeId: openingId, ...clocked }, "clocked");
-      const meals = this.job(a.job).state === "CA" && a.hours > 5 ? Math.ceil(a.hours / 10) : 0;
+      const meals = !a.missedMeal && this.job(a.job).state === "CA" && a.hours > 5 ? Math.ceil(a.hours / 10) : 0;
       const wait = async (hours: number) => this.jump(new Date(this.w.clock.now().getTime() + hours * 3600000).toISOString());
       for (let i = 0; i < meals; i++) {
         await wait(4);
@@ -576,9 +607,10 @@ class Simulation {
       last = this.press();
       await send({ kind: "out", openingId, changeId: last, ...clocked }, "clocked");
     } else {
-      const elapsed = 8 * 60 + a.hours * 60 + 30;
+      const breakMinutes = a.missedMeal ? 0 : 30;
+      const elapsed = 8 * 60 + a.hours * 60 + breakMinutes;
       const endTime = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
-      await send({ kind: "typed", dates: [a.day], startTime: "08:00", endTime, breakMinutes: 30, changeId: last }, "recorded");
+      await send({ kind: "typed", dates: [a.day], startTime: "08:00", endTime, breakMinutes, changeId: last }, "recorded");
     }
     days[index] = O.qty(O.plus(O.q(days[index] ?? "0"), O.q(a.hours)));
     this.newest.set(a.job, last);
@@ -836,9 +868,31 @@ class Simulation {
         (select coalesce(sum(amount), 0)::text from line where invoice_id = any(${ids}::uuid[]) and code = 'sales_tax') as tax`;
     const row = must(saved, "saved invoice");
     const prior = earlier ?? { subtotal: 0n, tax: 0n, total: 0n, hours: O.q(0) };
-    const bill = book.subtotal - prior.subtotal, tax = book.tax - prior.tax;
+    let bill = book.subtotal - prior.subtotal, tax = book.tax - prior.tax;
+    const credits = this.concessions.get(k);
+    // Unchanged workers on a multi-worker invoice keep their negotiated
+    // concessions. Only a reversal of the credited work restores a concession.
+    for (const [job, posted] of credits ?? []) {
+      const work = O.billing(this.work(a.end, [this.job(job)]).work, a.end,
+        client.tax, client.paServiceFee ? "pa_service_fee" : "gross");
+      if (work.subtotal === posted.work.subtotal && work.tax === posted.work.tax &&
+          O.qty(work.hours) === O.qty(posted.work.hours) && JSON.stringify(work.byState) === JSON.stringify(posted.work.byState)) continue;
+      bill += posted.subtotal;
+      tax += posted.tax;
+      credits!.delete(job);
+    }
     this.check("I2", "issued client subtotal", fixed(bill), fixed(O.cents(row.total) - O.cents(row.tax)), opKey(bo["backoffice.issue_invoice"].name));
     this.check("I3", "sales tax and credit/reissue total", [fixed(tax), fixed(bill + tax)], [fixed(O.cents(row.tax)), fixed(O.cents(row.total))]);
+    if (client.split && !earlier) {
+      const jobs = [...cohorts.values()].flat().filter((j) => this.work(a.end, [j]).work.length > 0);
+      const keys = issued.parts.map(({ split }) => {
+        const fields = Object.fromEntries(split?.by ?? []);
+        return `${fields.po}:${fields.cost_center}:${Boolean(fields.worksite)}`;
+      });
+      this.check("I2", "split documents preserve purchase order, cost center and site",
+        sorted(jobs.map((j) => `PO-${j.id}:UNIT ${j.id.toUpperCase()}:true`)), sorted(keys), opKey(bo["backoffice.issue_invoice"].name));
+      this.check("I2", "one issued document per declared split", jobs.length, ids.length, opKey(bo["backoffice.issue_invoice"].name));
+    }
     const [paidHours] = await this.w.admin<{ qty: string }[]>`
       select coalesce(sum(case when kind = 'reversal' then -abs((data->>'quantity')::numeric)
         else (data->>'quantity')::numeric end), 0)::text as qty from line where invoice_id = any(${ids}::uuid[])
@@ -972,17 +1026,33 @@ class Simulation {
         await press({ writeOffInvoiceId: bill.id, amountUsd: a.amount });
         add(bill, bill.client, "writeoff", amount, "Bad debt");
       } else {
+        const key = `${bill.client}/${bill.end}`, before = must(this.invoiced.get(key), "original bill model");
+        const client = must(this.workload.clients.find(({ id }) => id === bill.client), bill.client);
+        const scoped = a.job ? O.billing(this.work(bill.end, [this.job(a.job)]).work, bill.end,
+          client.tax, client.paServiceFee ? "pa_service_fee" : "gross") : undefined;
+        let lineId: string | undefined;
+        if (a.job) {
+          const job = this.card(a.job);
+          const lines = await this.w.admin<{ id: string }[]>`select id::text from line
+            where invoice_id = ${bill.id}::uuid and job_id = ${job.jobId}::uuid and code = 'regular' and not (data ? 'credit_of')`;
+          if (lines.length !== 1) throw new ProductFault(`credit target: expected one regular line for ${a.job}, found ${lines.length}`);
+          lineId = lines[0]!.id;
+        }
         const result = await press({ companyId: this.clients.get(bill.client), creditInvoiceId: bill.id,
-          reason: "Fixture concession", amountUsd: a.amount });
-        const tax = O.creditTax(amount, bill.subtotal, bill.tax);
+          reason: "Fixture concession", amountUsd: a.amount, ...(lineId ? { lineId } : {}) });
+        const tax = O.creditTax(amount, scoped?.subtotal ?? bill.subtotal, scoped?.tax ?? bill.tax);
         const [saved] = await this.w.admin<{ total: string }[]>`select total::text from invoice where id = ${result.invoiceId}::uuid`;
         this.check("I3", "partial credit memo total", fixed(-amount - tax), fixed(O.cents(must(saved, "credit memo row").total)), opKey(issue.name));
         const part = { kind: "credit", amount: amount + tax, day: paidOn } as const;
         this.move(bill.client, part); bill.amounts.push(part);
         this.post(paidOn, "Revenue", "AR", amount); this.post(paidOn, "Tax", "AR", tax);
         this.bills.set(a.as, { ...bill, id: must(result.invoiceId, "credit memo ID"), subtotal: -amount, tax: -tax, amounts: [part] });
-        const key = `${bill.client}/${bill.end}`, before = must(this.invoiced.get(key), "original bill model");
-        this.invoiced.set(key, { ...before, subtotal: before.subtotal - amount, tax: before.tax - tax, total: before.total - amount - tax });
+        if (a.job && scoped) {
+          const entries = this.concessions.get(key) ?? new Map();
+          const prior = entries.get(a.job);
+          entries.set(a.job, { subtotal: (prior?.subtotal ?? 0n) + amount, tax: (prior?.tax ?? 0n) + tax, work: scoped });
+          this.concessions.set(key, entries);
+        } else this.invoiced.set(key, { ...before, subtotal: before.subtotal - amount, tax: before.tax - tax, total: before.total - amount - tax });
       }
       await this.ar(bill.client, bill.end);
     }
@@ -1054,6 +1124,38 @@ class Simulation {
   }
 
   payTarget(client: string, end: string) { return { companyId: must(this.clients.get(client), client), weekEnding: end }; }
+  pieces(worker: Workload["workers"][number], end: string) {
+    const jobs = (this.jobsByWorker.get(worker.id) ?? []).filter((j) => !j.vendor);
+    const weeks = this.workload.biweeklyAnchor ? [O.nextDay(end, -7), end] : [end];
+    const weeklyWork = weeks.map((week) => ({ ...this.work(week, jobs), week }));
+    const bonuses = weeklyWork.flatMap((week) => week.datedBonuses);
+    return weeklyWork.map(({ week, work, bonus, datedBonuses, reimburse, leave }) => {
+      const salary = jobs.find((j) => j.unit === "week");
+      const earnedBonus = O.plus(O.minus(O.q(bonus), O.sum(datedBonuses.map((b) => b.bonus))),
+        O.sum(bonuses.filter((b) => b.from <= week && week <= b.end).map((b) => O.divided(b.bonus, O.q(2)))));
+      return { ...O.payroll(work, week, { bonus, earnedBonus, reimburse, leave, contractor: worker.contractor,
+        mealCount: this.meals.get(`${worker.id}/${week}`)?.size,
+        ...(salary ? { fixedWeekPay: { amount: salary.pay, covers: "40", exempt: salary.exempt } } : {}),
+      }), reimburse, leave };
+    });
+  }
+
+  async meal(a: Extract<Act, { kind: "meal" }>) {
+    const job = this.job(a.job), target = this.payTarget(job.client, a.end), personId = this.people.get(job.worker);
+    const run = await this.plan(bo["backoffice.pay_run"], target);
+    const found = run.findings.flat().filter((f) =>
+      f.personId === personId && f.meal && f.meal.kind === undefined && f.meal.workday === a.day);
+    const op = bo["backoffice.confirm_meal"];
+    if (!this.check("I1", "missed CA meal produces one dated confirmation offer", 1, found.length, opKey("backoffice.pay_run")))
+      return;
+    const meal = { ...found[0]!.meal!, personId: must(personId, job.worker) };
+    const settled = await this.plan(op, { ...target, meal, confirmed: true }, "confirmed", a.mode);
+    this.check("I1", "confirmed missed meal retains the local workday", [true, a.day], [settled.confirmed, settled.meal.workday], opKey(op.name));
+    const key = `${job.worker}/${a.end}`, days = this.meals.get(key) ?? new Set<string>();
+    days.add(a.day);
+    this.meals.set(key, days);
+  }
+
   async payroll(a: Extract<Act, { kind: "pay" }>) {
     const target = this.payTarget(a.client, a.end);
     const op = bo["backoffice.pay_run"], issue = bo["backoffice.issue_paychecks"];
@@ -1069,13 +1171,7 @@ class Simulation {
     const due = [...people].flatMap((name) => {
       const worker = this.person(name);
       const jobs = (this.jobsByWorker.get(worker.id) ?? []).filter((j) => !j.vendor);
-      const pieces = weeks.map((end) => {
-        const { work, bonus, reimburse, leave } = this.work(end, jobs);
-        const salary = jobs.find((j) => j.unit === "week");
-        return { ...O.payroll(work, end, { bonus, reimburse, leave, contractor: worker.contractor,
-          ...(salary ? { fixedWeekPay: { amount: salary.pay, covers: "40", exempt: salary.exempt } } : {}),
-        }), reimburse, leave };
-      });
+      const pieces = this.pieces(worker, a.end);
       const paid = (this.checksByWorker.get(worker.id) ?? []).filter((p) => p.end === a.end && !p.voided);
       const alreadyPaid = paid.reduce((sum, p) => sum + p.postedGross + p.recovery, 0n);
       const exact = O.minus(O.sum(pieces.map((p) => p.exact)), O.q(fixed(alreadyPaid)));
@@ -1250,12 +1346,14 @@ class Simulation {
       ["Deductions", -c.withheld], ["Net pay", -(c.settledNet ?? c.net)],
     ] as const) this.postings.push({ day, account, delta: sign * delta });
   }
-  registerModel(checks: readonly Check[], day: string, period: "quarter" | "year" | "ytd") {
+  registerModel(checks: readonly Check[], day: string, period: "quarter" | "year" | "ytd", firm?: string) {
     // I1 already compared each earning to the independent exact rational.
     // Registers and bank files must conserve the posted documents, regardless
     // of how the underlying gross compared to that model.
     const expected = O.payDateTotals(checks.map((c) => ({ ...c, gross: c.postedGross, net: c.settledNet ?? c.net })), day, period);
-    for (const worker of new Set(checks.map((c) => c.worker))) {
+    const people = firm === undefined ? new Set(checks.map((c) => c.worker)) :
+      [...this.openings.keys()].filter((worker) => this.person(worker).employer === firm);
+    for (const worker of people) {
       const open = this.openings.get(worker);
       if (!open || open.day.slice(0, 4) !== day.slice(0, 4) ||
         (period === "quarter" && O.quarterOf(open.day) !== O.quarterOf(day)) ||
@@ -1403,6 +1501,7 @@ class Simulation {
       case "aging": return this.aging(a);
       case "review-week": return this.reviewWeek(a);
       case "wc": return this.wc(a);
+      case "meal": return this.meal(a);
       case "pay": return this.payroll(a);
       case "redate": case "discard": {
         const current = () => this.checks.findLast((c) =>
@@ -1457,16 +1556,28 @@ class Simulation {
         const run = await this.plan(bo["backoffice.pay_run"], target);
         const paid = this.checks.findLast((c) => c.worker === a.worker && c.end === a.end && c.locked && !c.voided);
         if (!paid) { this.blockedActs.push({ step: this.step, cause: "no paid source check" }); break; }
-        const { work, bonus } = this.work(a.end, this.workload.jobs.filter((j) => j.worker === a.worker));
-        const amount = paid.gross - O.payroll(work, a.end, { bonus }).gross;
+        const person = this.person(a.worker);
+        const amount = paid.gross + paid.recovery - O.cents(O.sum(this.pieces(person, a.end).map((w) => w.exact)));
         const personId = this.people.get(a.worker);
         const offer = run.overpayments.find((p) => p.personId === personId);
-        this.check("I5", "overpaid source week offers recovery, not a second paycheck", [0, null, fixed(amount)],
-          [run.checks.length, run.issue, offer?.amountUsd ?? null], opKey(bo["backoffice.pay_run"].name));
+        this.check("I5", "overpaid source week offers recovery, not a second paycheck", [false, fixed(amount)],
+          [run.checks.some((c) => c.personId === personId), offer?.amountUsd ?? null], opKey(bo["backoffice.pay_run"].name));
         if (!offer?.sourceVersion) break;
+        const choice = a.choice ?? "later_pay";
         await this.plan(op, { ...target, personId, employerFein: offer.employerFein, sourceVersion: offer.sourceVersion,
-          choice: "later_pay", limitUsd: a.limit, changeId: this.press() }, "edited", a.mode);
-        this.recoveries.set(a.worker, { sourceEnd: a.end, sourcePayDate: paid.payDate, limit: O.cents(a.limit), balance: amount });
+          choice, ...(a.limit && { limitUsd: a.limit }), changeId: this.press() }, "edited", a.mode);
+        if (choice === "later_pay") {
+          this.recoveries.set(a.worker, { sourceEnd: a.end, sourcePayDate: paid.payDate, limit: O.cents(must(a.limit, "recovery limit")), balance: amount });
+        } else {
+          if (this.recoveries.get(a.worker)?.sourceEnd === a.end) this.recoveries.delete(a.worker);
+          if (choice === "outside") {
+            addTo(this.outside, person.employer, { day: this.today(), amount });
+            this.post(this.today(), "Cash", "Wages", amount);
+          }
+          const next = (await this.plan(bo["backoffice.pay_run"], target)).overpayments.find((p) => p.personId === personId);
+          this.check("I5", "off-payroll resolution leaves no payroll recovery", [choice, "0.00"],
+            [next?.choice, next?.remainingUsd], opKey(op.name));
+        }
         break;
       }
       case "ach": return this.ach(a);
@@ -1489,11 +1600,16 @@ class Simulation {
       case "register": {
         const op = bo["backoffice.pay_register"];
         for (const [firm, fein] of this.firms) {
-          const expected = this.registerModel(this.checks.filter((c) => c.locked && this.person(c.worker).employer === firm), a.end, a.period);
+          const expected = this.registerModel(this.checks.filter((c) => c.locked && this.person(c.worker).employer === firm),
+            a.end, a.period, firm);
           const result = await this.plan(op, { employer: fein, year: a.end.slice(0, 4),
             quarter: a.period === "quarter" ? O.quarterOf(a.end).at(-1) : null });
           this.check("I12", "register pay-date gross and net", [fixed(expected.gross), fixed(expected.net)],
             [result.totals.grossUsd, result.totals.netUsd], opKey(op.name));
+          const cash = (this.outside.get(firm) ?? []).filter(({ day }) =>
+            day.slice(0, 4) === a.end.slice(0, 4) && (a.period !== "quarter" || O.quarterOf(day) === O.quarterOf(a.end)));
+          this.check("I12", "outside repayments in register do not change taxable wages", fixed(cash.reduce((n, c) => n + c.amount, 0n)),
+            result.outsideRepaymentsUsd, opKey(op.name));
         }
         break;
       }

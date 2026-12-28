@@ -29,11 +29,13 @@ const step = <const K extends string, T extends z.ZodRawShape>(kind: K, fields: 
 });
 const acts = z.discriminatedUnion("kind", [
   step("record", { job: key, end: day, days: z.array(nonnegative).length(7), shifts: z.boolean().optional(), bonus: nonnegative.optional(),
+    bonusFrom: day.optional(),
     reimburse: z.strictObject({ expense: nonnegative, mileage: nonnegative, perDiem: nonnegative.optional() }).optional(),
     leave: z.strictObject({ date: day, hours: nonnegative, origin: z.enum(["sick", "prenatal"]) }).optional() }),
   step("csv-hours", { job: key, end: day, days: z.array(nonnegative).length(7) }),
   step("reject-hours", { job: key, end: day, hours: z.string().max(30) }),
-  step("punch", { job: key, end: day, day, hours: z.number().min(0.25).max(18), live: z.boolean().optional() }),
+  step("punch", { job: key, end: day, day, hours: z.number().min(0.25).max(18), live: z.boolean().optional(),
+    missedMeal: z.literal(true).optional() }),
   step("approve", { end: day, jobs: z.array(key).min(1), portal: key.optional(), all: z.literal(true).optional() }),
   step("question", { end: day, job: key }),
   step("attendance", { day, job: key, remove: z.literal(true).optional() }),
@@ -47,7 +49,7 @@ const acts = z.discriminatedUnion("kind", [
     end: day.optional(), shiftPay: nonnegative.optional(), shiftBill: nonnegative.optional() }),
   step("move-site", { job: key, from: day, state }),
   step("bill", { client: key, end: day, as: key }),
-  step("credit", { invoice: key, amount: nonnegative, as: key }),
+  step("credit", { invoice: key, amount: nonnegative, as: key, job: key.optional() }),
   step("fee", { client: key, worker: key, amount: nonnegative, as: key }),
   step("receipt", {
     client: key, as: key, amount: nonnegative, invoice: key.optional(), msp: nonnegative.optional(),
@@ -67,7 +69,9 @@ const acts = z.discriminatedUnion("kind", [
   step("tax", { retry: z.boolean().optional(), calls: z.number().int().nonnegative().optional() }),
   step("lock", { client: key, end: day, ach: z.boolean().optional() }),
   step("paper-check", { client: key, end: day, worker: key, number: z.string().regex(/^\d+$/), positivePay: z.literal(true).optional() }),
-  step("recover", { client: key, end: day, worker: key, limit: nonnegative }),
+  step("recover", { client: key, end: day, worker: key, limit: nonnegative.optional(),
+    choice: z.enum(["later_pay", "outside", "waive"]).optional() }),
+  step("meal", { job: key, day, end: day }),
   step("void", { client: key, end: day, worker: key }),
   step("ach", { client: key, end: day, payDate: day, prepared: day, returned: z.boolean().optional(),
     prenote: z.literal(true).optional(), voidFile: z.literal(true).optional() }),
@@ -106,6 +110,12 @@ export function decode(value: unknown): Workload {
   for (const a of w.acts) {
     if (a.mode === "barrier" && (!w.unshifted || !["bill", "pay"].includes(a.kind)))
       throw new Error("A lock barrier needs an unshifted invoice or paycheck press");
+    if (a.kind === "record" && a.bonusFrom &&
+        (!a.bonus || !w.biweeklyAnchor || a.bonusFrom !== addDay(a.end, -13) ||
+          (Date.parse(a.end) - Date.parse(w.biweeklyAnchor)) % (14 * 86400000) !== 0))
+      throw new Error("A dated bonus fixture must span both whole weeks of a biweekly run");
+    if (a.kind === "recover" && ((a.choice ?? "later_pay") === "later_pay") !== (a.limit !== undefined))
+      throw new Error("A recovery limit belongs only to a later-pay decision");
     if ((a.mode === "stale" || a.expect !== undefined) && !["record", "bill", "pay"].includes(a.kind))
       throw new Error(`${a.kind} does not accept a stale token or an expected refusal`);
     if (a.mode && (["tax", "export", "register", "certified", "ach"].includes(a.kind) ||
@@ -394,7 +404,8 @@ function chaos(seed: number, count: number, weeks: number, unshifted: boolean): 
     for (const j of jobs) {
       const two = multi.has(j.worker);
       const other = j.id.endsWith("-b");
-      const days = j.vendor || j === bank ? full : other ? ["0", "0", "0", "0", "0", "8", "5"] :
+      const days = i === 3 && j.id === "worker-10-a" ? weekdays([8, 8, 8, 8, 4.25]) :
+        j.vendor || j === bank ? full : other ? ["0", "0", "0", "0", "0", "8", "5"] :
         j.state === "CA" ? (i % 2 === 0 && !two ? weekdays([6, 6, 6, 6, 6, 6, 9]) : weekdays([10, 8, 8, 8, 8])) :
           j.state === "CO" && !two ? weekdays([13, 13, 13]) :
           j.state === "NV" && !two ? weekdays([10, 4, 12, 12, 6]) : weekdays([8, 8, 8, 8, two ? 4 : 8 + roll(4)]);
@@ -434,7 +445,8 @@ function chaos(seed: number, count: number, weeks: number, unshifted: boolean): 
     acts.push({ ...receipt, at: undefined, invoice: `client-1-${i}`, as: `receipt-${i}`, amount: "100", msp: i % 2 ? "3" : undefined });
     if (i % 2 === 0) acts.push({ ...reverse, receipt: `receipt-${i}` });
     if (i > 0) {
-      acts.push({ kind: "credit", invoice: `client-1-${i}`, as: `credit-${i}`, amount: "15" });
+      acts.push({ kind: "credit", invoice: `client-1-${i}`, as: `credit-${i}`, amount: "15",
+        ...(i === 1 ? { job: "worker-1-a" } : {}) });
       acts.push({
         kind: "receipt", client: "client-1", as: `split-${i}`, amount: "71", mode: replay,
         allocations: [{ invoice: `client-1-${i - 1}`, amount: "31" }, { invoice: `client-1-${i}`, amount: "40", msp: "1" }],
@@ -449,12 +461,13 @@ function chaos(seed: number, count: number, weeks: number, unshifted: boolean): 
       { kind: "writeoff", invoice: "client-v-0", amount: "50" },
       { kind: "vendor", company: "vendor", invoice: "client-v-0", end },
     );
-    if (i === 1) {
+    if (i === 2 || (i === 1 && dates.length === 2)) {
+      const older = dates[1]!;
       acts.push(
-        { kind: "record", job: "worker-1-a", end, days: weekdays([8, 8, 8, 8, 7]), shifts: true, mode: replay },
-        { kind: "approve", end, jobs: ["worker-1-a"], mode: "double" },
-        { kind: "bill", client: "client-1", end, as: "locked-correction", mode: replay },
-        { kind: "pay", client: "client-1", end, mode: replay }, tax, { kind: "lock", client: "client-1", end },
+        { kind: "record", job: "worker-1-a", end: older, days: weekdays([8, 8, 8, 8, 7]), shifts: true, mode: replay },
+        { kind: "approve", end: older, jobs: ["worker-1-a"], mode: "double" },
+        { kind: "bill", client: "client-1", end: older, as: "locked-correction", mode: replay },
+        { kind: "pay", client: "client-1", end: older, mode: replay }, tax, { kind: "lock", client: "client-1", end: older },
       );
     }
     if (!unshifted) {
@@ -552,9 +565,14 @@ function quarter(seed: number): Workload {
     });
     for (const [i, j] of jobs.entries()) {
       if (week === 4 && i === 12) continue;
+      if (week === 2 && i === 3) {
+        acts.push({ kind: "punch", job: j.id, day: end, end, hours: 8, at, missedMeal: true, mode: replay });
+        continue;
+      }
       const leave = i === 18 && week === 5 ? { date: end, hours: "2", origin: "prenatal" as const } :
         i === 15 && week === 13 ? { date: end, hours: "2", origin: "sick" as const } : undefined;
-      const days = leave && j.state === "CA" ? full : i === 0 ? weekdays([5, 5, 5, 5, 5]) : i === 2 ? weekdays([8, 8, 8, 8, 4]) :
+      const days = i === 24 && (week === 8 || week === 9) ? weekdays([10, 10, 10, 10, 10]) :
+        leave && j.state === "CA" ? full : i === 0 ? weekdays([5, 5, 5, 5, 5]) : i === 2 ? weekdays([8, 8, 8, 8, 4]) :
         i === 42 ? weekdays([0, 0, 0, 0, 0, 8, 5]) : j.vendor ? full : j.unit === "day" || i === 8 ? weekdays([10, 10, 10, 10, 10]) :
           i === 11 ? weekdays([8, 8, 8, 8, 8, 2]) : j.state === "CA" && !j.exempt ? weekdays([13, 6, 6, 6, 6, 3, 9]) :
             j.state === "CO" ? weekdays([13, 13, 13]) : j.state === "AK" ? weekdays([10, 8, 8, 8, 8]) :
@@ -565,6 +583,7 @@ function quarter(seed: number): Workload {
           { kind: "record", job: j.id, end, days: weekdays([5, 5, 5, 5, 6]), mode: replay });
       } else acts.push({ kind: "record", job: j.id, end, at, days, shifts: !!j.shiftPay,
         ...(i === 42 && week % 3 === 0 ? { bonus: "40" } : {}),
+        ...(i === 24 && week === 9 ? { bonus: "200", bonusFrom: addDay(end, -13) } : {}),
         ...(i === 29 && week === 3 ? { reimburse: { expense: "30", mileage: "20", perDiem: "15" } } : {}),
         ...(leave ? { leave } : {}),
         ...(i % 7 === 0 ? { mode: replay } : {}) });
@@ -572,6 +591,7 @@ function quarter(seed: number): Workload {
     if (week === 0) acts.push({ kind: "attendance", job: "worker-13-a", day: end, remove: true });
     acts.push({ kind: "approve", end, portal: "service", ...(week > 0 && { all: true }), jobs: ["worker-1-a"], mode: replay },
       { kind: "approve", end, jobs: jobs.filter((j) => j.client !== "service").map(({ id }) => id), mode: replay });
+    if (week === 2) acts.push({ kind: "meal", job: "worker-4-a", end, day: end, mode: replay });
     for (const { id: client, vendorTerms } of clients) if (vendorTerms === undefined)
       acts.push({ kind: "bill", client, end, as: `${client}-${week}`, mode: replay });
     if (week === 0) {
@@ -597,6 +617,16 @@ function quarter(seed: number): Workload {
       { kind: "receipt", client: "service", as: "deposit", amount: "150", employer: "maple" },
       { kind: "refund", client: "service", amount: "75", employer: "maple" },
     );
+    if (week === 2 || week === 6 || week === 10) {
+      const old = addDay(end, -7);
+      acts.push({ kind: "record", job: "worker-1-a", end: old, days: weekdays([5, 5, 5, 5, 4]), mode: replay },
+        { kind: "approve", end: old, jobs: ["worker-1-a"], mode: replay },
+        { kind: "bill", client: "service", end: old, as: `recovery-bill-${week}`, mode: replay },
+        { kind: "recover", client: "service", worker: "worker-1", end: old, mode: replay,
+          ...(week === 2 ? { limit: "20" } : { choice: week === 6 ? "outside" : "waive" }) });
+    }
+    if (week === 3) acts.push({ kind: "vendor", company: "term-vendor", invoice: "terms-0",
+      end: addDay(end, -21), pay: true, mode: replay });
     if (week === 9) acts.push({ kind: "i9", job: "worker-1-a", reverify: true });
     if (week === 11) acts.push({ kind: "w4", job: "worker-1-a" });
     if (week % 2 === 1) {
@@ -617,7 +647,8 @@ function quarter(seed: number): Workload {
         positivePay: true, mode: replay }, { kind: "certified", job: "worker-12-a", end },
         { kind: "wc", job: "worker-12-a", end }, { kind: "review-week", day: close, end, worker: "worker-1" });
     }
-    acts.push({ kind: "aging", day: close }, { kind: "export", from: since, through: close, at: noon(addDay(close, 1)) });
+    acts.push({ kind: "aging", day: close }, { kind: "register", end: close, period: "year" },
+      { kind: "export", from: since, through: close, at: noon(addDay(close, 1)) });
     since = addDay(close, 1);
     if (week === 12) acts.push(
       { kind: "export", from: "2026-10-01", through: "2026-12-31", at: noon("2027-01-01") },

@@ -1291,11 +1291,10 @@ export class Simulation {
           reason: "Fixture concession", amountUsd: a.amount, ...(lineId ? { lineId } : {}) });
         const base = scoped?.subtotal ?? bill.subtotal, baseTax = scoped?.tax ?? bill.tax;
         const sofar = this.credited.get(`${bill.id}/${a.job ?? ""}`) ?? { principal: 0n, tax: 0n }, principal = sofar.principal + amount;
-        let tax = O.creditTax(principal, base, baseTax) - sofar.tax;
+        const tax = O.creditTax(principal, base, baseTax) - sofar.tax;
         const [saved] = await this.w.admin<{ total: string }[]>`select total::text from invoice where id = ${result.invoiceId}::uuid`;
-        const posted = -O.cents(must(saved, "credit memo row").total) - amount;
-        if (!this.check("I3", "partial credit memo total", fixed(-amount - tax), fixed(-amount - posted), opKey(issue.name)) && posted - tax <= 5n && tax - posted <= 5n)
-          tax = posted; // The wrong cents are on record above. Later totals follow the saved memo, so they test something else.
+        // What was saved is only compared. The books keep their own tax, so a wrong cent stays wrong in every later total too.
+        this.check("I3", "partial credit memo total", fixed(-amount - tax), saved ? fixed(O.cents(saved.total)) : null, opKey(issue.name));
         this.credited.set(`${bill.id}/${a.job ?? ""}`, { principal, tax: sofar.tax + tax });
         if (sofar.principal) this.sometimes("sequential_partial_credits");
         const part = { kind: "credit", amount: amount + tax, day: paidOn } as const;
@@ -1540,12 +1539,12 @@ export class Simulation {
     const savedByPerson = new Map(saved.map((r) => [r.person, r]));
     for (const p of due) {
       const row = savedByPerson.get(this.people.get(p.worker.id)!);
+      const draftGross = this.gross(`saved gross: ${p.worker.id}`, p.exact, p.ceiling, row ? O.cents(row.gross) : null, payId);
+      if (!row) continue;
       const offered = quoted.get(row.person);
       // The quote already takes back an agreed overpayment; the draft does when its tax settles.
       this.check("I10", `paycheck preview equals the issued paycheck: ${p.worker.id}`,
         offered ? fixed(O.cents(offered.grossUsd) + p.recovery) : null, fixed(O.cents(row.gross)));
-      const draftGross = this.gross(`saved gross: ${p.worker.id}`, p.exact, p.ceiling, row ? O.cents(row.gross) : null, payId);
-      if (!row) continue;
       const { decision, recovery } = p;
       if (decision) decision.balance -= recovery;
       if (!(this.jobsByWorker.get(p.worker.id) ?? []).some((j) => j.exempt))
@@ -1731,21 +1730,24 @@ export class Simulation {
     const day = O.bankDate(a.payDate, a.prepared, 1);
     this.check("I9", "effective Federal Reserve banking day", [day], [...new Set(parsed.batches.map((b) => b.effective))], route, lane);
     // The workload says which file this must be: a $0.00 test of each account, or the pay itself. The file never decides.
-    const kind = a.prenote ? "test" : "pay";
+    // The main account is checking and the split one is savings, as setup saved them.
+    const deposit = (bank: NonNullable<ReturnType<Simulation["person"]>["bank"]>, net: bigint | null) => {
+      const split = bank.split ? O.cents(bank.split) : 0n;
+      return [O.achDeposit("checking", bank.routing ?? ROUTING, bank.account, net === null ? null : net - split),
+        ...(split ? [O.achDeposit("savings", ROUTING, "0002222", net === null ? null : split)] : [])];
+    };
     const expected = a.prenote ? (this.jobsByClient.get(a.client) ?? []).flatMap(({ worker }) => {
       const bank = this.person(worker).bank;
-      return bank ? [`${bank.routing ?? ROUTING}:${bank.account}:0.00:${kind}`, ...(bank.split ? [`${ROUTING}:0002222:0.00:${kind}`] : [])] : [];
+      return bank ? deposit(bank, null) : [];
     }) : this.checks.filter((c) => c.end === a.end && c.client === a.client && c.locked && !c.voided).flatMap((c) => {
       const bank = this.person(c.worker).bank;
-      if (!bank) return [];
-      const split = bank.split ? O.cents(bank.split) : 0n;
-      return [`${bank.routing ?? ROUTING}:${bank.account}:${fixed(c.net - split)}:${kind}`, ...(split ? [`${ROUTING}:0002222:${fixed(split)}:${kind}`] : [])];
+      return bank ? deposit(bank, c.net) : [];
     });
-    this.check("I9", a.prenote ? "prenote amounts and accounts" : "direct deposits by bank and account", sorted(expected),
-      sorted(parsed.batches.flatMap((b) => b.entries).map((e) => `${e.routing}:${e.account}:${fixed(e.amount)}:${/^[23]3$/.test(e.code) ? "test" : /^[23]2$/.test(e.code) ? "pay" : e.code}`)), route, lane);
+    this.check("I9", a.prenote ? "prenote amounts and accounts" : "direct deposits by bank and account", sorted(expected.map(O.achLine)),
+      sorted(O.achEntries(parsed).map(O.achLine)), route, lane);
     // The hash a bank adds up again: the first eight digits of every routing number, from the fixture and not the file.
     this.check("I9", "NACHA entry hash and credit total",
-      [String(expected.reduce((n, line) => n + BigInt(line.slice(0, 8)), 0n) % 10_000_000_000n), fixed(expected.reduce((n, line) => n + O.cents(line.split(":")[2]!), 0n))],
+      [String(expected.reduce((n, e) => n + BigInt(e.routing.slice(0, 8)), 0n) % 10_000_000_000n), fixed(expected.reduce((n, e) => n + e.amount, 0n))],
       [String(parsed.hash), fixed(parsed.credit)], route, lane);
     if (!a.prenote && !a.voidFile && !a.returned && !a.sent) return;
     const input = { runId };
@@ -1945,7 +1947,7 @@ export class Simulation {
           .reduce((n, c) => n + c.recovery, 0n);
         if (recovered) this.check("I5", "overpayment left after payroll recovery", fixed(amount - recovered),
           offer?.remainingUsd ?? null, opKey(op.name));
-        if (!offer?.sourceVersion) break;
+        if (!offer?.sourceVersion) { this.blockedActs.push({ step: this.step, cause: "the overpayment cannot be resolved yet" }); break; }
         const seen = { ...target, personId, employerFein: offer.employerFein, sourceVersion: offer.sourceVersion };
         const choice = a.choice ?? "later_pay";
         // The worker agreed in writing, on paper the office keeps.

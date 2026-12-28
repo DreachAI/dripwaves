@@ -33,7 +33,7 @@ export const sum = (values: readonly Q[]): Q => values.reduce(plus, zero);
 const order = (a: Q, b: Q) => a[0] * b[1] - b[0] * a[1];
 const min = (a: Q, b: Q) => order(a, b) < 0n ? a : b;
 const max = (a: Q, b: Q) => order(a, b) > 0n ? a : b;
-const over = (a: Q, b: Q) => max(zero, minus(a, b));
+export const over = (a: Q, b: Q) => max(zero, minus(a, b));
 function rounded(v: Q, places: number): bigint {
   const [n, d] = v;
   const a = abs(n) * 10n ** BigInt(places);
@@ -359,10 +359,14 @@ export function bankingDay(day: string): boolean {
   return !(wd === 1 && ((month === 1 || month === 2) && nth === 3 || month === 5 && dom >= 25 ||
     month === 9 && nth === 1 || month === 10 && nth === 2));
 }
+export function bankingDaysAfter(day: string, count: number): string {
+  for (let i = 0; i < count; i++) do day = nextDay(day, 1); while (!bankingDay(day));
+  return day;
+}
 export function bankDate(payDay: string, prepared: string, leadDays: number): string {
   let scheduled = payDay, earliest = prepared;
   while (!bankingDay(scheduled)) scheduled = nextDay(scheduled, -1);
-  for (let i = 0; i < leadDays; i++) do earliest = nextDay(earliest, 1); while (!bankingDay(earliest));
+  earliest = bankingDaysAfter(earliest, leadDays);
   return scheduled > earliest ? scheduled : earliest;
 }
 
@@ -377,7 +381,7 @@ export function nacha(text: string) {
   };
   const empty = () => ({ count: 0n, hash: 0n, credit: 0n, debit: 0n });
   const total = empty();
-  const files: { effective: string; entries: AchEntry[] }[] = [];
+  const files: { sec: string; effective: string; entries: AchEntry[] }[] = [];
   const full = (row: string) => /^[\x20-\x7e]{94}$/.test(row);
   exactly(records.every(full) && records.length % 10 === 0, "expected 94-byte ASCII and blocks of 10");
   const head = records[0];
@@ -392,7 +396,7 @@ export function nacha(text: string) {
       batch = empty(); batchHeader = row;
       const raw = row.slice(69, 75);
       exactly(/^\d{6}$/.test(raw), "effective date");
-      files.push({ effective: `20${raw.slice(0, 2)}-${raw.slice(2, 4)}-${raw.slice(4)}`, entries: [] });
+      files.push({ sec: row.slice(50, 53), effective: `20${raw.slice(0, 2)}-${raw.slice(2, 4)}-${raw.slice(4)}`, entries: [] });
     } else if (row[0] === "6" && batch) {
       exactly(!addenda, "missing addenda");
       const code = row.slice(1, 3), routing = row.slice(3, 12);
@@ -426,6 +430,14 @@ export function nacha(text: string) {
   exactly(finished, "missing file control");
   return { batches: files, ...total };
 }
+export interface AchDeposit { sec: string; code: string; routing: string; account: string; amount: bigint }
+/** What a payroll file must say about one account: PPD, 22 for checking or 32 for savings, and 23 or 33 for a $0.00 test (null). */
+export const achDeposit = (type: "checking" | "savings", routing: string, account: string, amount: bigint | null): AchDeposit =>
+  ({ sec: "PPD", code: `${type === "checking" ? 2 : 3}${amount === null ? 3 : 2}`, routing, account, amount: amount ?? 0n });
+/** What a file does say, code and entry class exactly as written. */
+export const achEntries = (file: ReturnType<typeof nacha>): AchDeposit[] =>
+  file.batches.flatMap(({ sec, entries }) => entries.map(({ code, routing, account, amount }) => ({ sec, code, routing, account, amount })));
+export const achLine = (e: AchDeposit) => `${e.sec}:${e.code}:${e.routing}:${e.account}:${decimal(e.amount)}`;
 
 export interface NachaViolation { check: string; line: number; message: string }
 export interface NachaBatch { sec: string; serviceClass: string; effective: string; count: bigint; hash: bigint; debit: bigint; credit: bigint }
@@ -448,7 +460,7 @@ function calendarDay(yymmdd: string): string | null {
  * N12 control repeats its header · N13 entry class known · N14 effective date · N15 originator status · N16 batch numbers ascend
  * N17 transaction code known · N18 routing check digit · N19 amount field · N20 prenote and notice of change are $0
  * N21 zero-dollar only on CCD or CTX · N22 live entry above $0 · N23 PPD name · N24 account · N25 addenda indicator is 0 or 1
- * N26 indicator matches the addenda · N27 addenda type and fields · N28 addenda linkage · N29 addenda count · N30 traces ascend
+ * N26 indicator matches the addenda · N27 addenda type and fields, and a COR entry carries its 98 notice · N28 addenda linkage · N29 addenda count · N30 traces ascend
  * N31 trace starts with the ODFI · N32 no forward and return in one batch · N33 service class against debits and credits
  * N34 batch count · N35 batch hash · N36 batch dollars · N37 file control · N38 exact nines after file control
  */
@@ -474,6 +486,8 @@ export function validateNachaFile(text: string) {
     const here = at, n = entry.addenda.length;
     at = entry.line;
     rule(26, entry.announced === n > 0, `indicator ${entry.announced ? 1 : 0} but ${n} addenda`);
+    if (open.sec === "COR") rule(27, entry.returned && n > 0 && entry.addenda.every((row) => row.slice(1, 3) === "98"),
+      `COR entry ${entry.code} without a 98 notice of change`);
     if (entry.returned) rule(29, n === 1, `a return or notice carries one addendum, found ${n}`);
     else if (open.sec === "CTX") rule(29, n <= 9999 && digits(entry.ctx) === BigInt(n), `CTX declares ${entry.ctx} addenda, found ${n}`);
     else rule(29, n <= (open.sec === "TEL" ? 0 : 1), `${open.sec} entry has ${n} addenda`);

@@ -79,20 +79,25 @@ async function settleUp(s: Simulation) {
         await run({ kind: "paper-check", client, end, worker, check: check.id, number: String(number + ++paper) });
     }
   }
-  // Only once every check is out: a check that takes money back must be paid before that recovery is let go.
-  for (const [client, end] of weeks) for (const worker of new Set((s.jobsByClient.get(client) ?? []).map((j) => j.worker)))
-    if (s.overpaid(worker, end)) await run({ kind: "recover", client, end, worker, choice: "waive" });
   for (const client of s.clients.keys()) await run({ kind: "attack", what: "settle-account", client });
 }
 
+/** An installment on a check only counts once its pay date has come, and until then drip-v2 lets nobody change that recovery. */
+const recoveriesPaid = (sims: readonly Simulation[]) => sims.flatMap((s) => s.checks).filter((c) => c.recovery > 0n && !c.voided).map((c) => c.payDate);
+/** Then what is still overpaid is let go, in every week. */
+async function letGo(s: Simulation) {
+  for (const { worker, client, end } of [...s.checks]) if (s.overpaid(worker, end)) await s.attempt({ kind: "recover", client, end, worker, choice: "waive" });
+}
+
 /** Everything the office could still be waiting for. Each list must be empty. */
-async function nothingStuck(s: Simulation, from: string, recent: number) {
+async function nothingStuck(s: Simulation, from: string) {
   const before = s.findings.length;
   s.check("I6", "liveness: no job is still due after two passes", 0, await drainDueWork(s));
   s.check("I6", "liveness: no paycheck is still a draft", 0, await s.w.count`paycheck where status = 'draft'`);
   const op = bo["backoffice.pay_run"], stuck: string[] = [];
-  const weeks = [...new Set([...s.sheets.values()].map((x) => `${s.job(x.job).client}/${x.end}`))].sort((a, b) => a.split("/")[1]!.localeCompare(b.split("/")[1]!));
-  for (const key of weeks.slice(-recent)) {
+  // Every week that ever had hours or a check, however old.
+  const weeks = new Set([...[...s.sheets.values()].map((x) => `${s.job(x.job).client}/${x.end}`), ...s.checks.map((c) => `${c.client}/${c.end}`)]);
+  for (const key of [...weeks].sort((a, b) => a.split("/")[1]!.localeCompare(b.split("/")[1]!))) {
     const [client, end] = key.split("/") as [string, string], view = await s.plan(op, s.payTarget(client, end));
     for (const check of view.checks) stuck.push(`${key} still to pay ${check.grossUsd}`);
     for (const hold of view.held.flat()) stuck.push(`${key} held: ${hold.reason}`);
@@ -137,14 +142,16 @@ async function employerLedgers(s: Simulation, from: string, through: string) {
   s.check("I8", "each legal employer's ledger is its own", lines(want), lines(got), opKey(op.name));
 }
 
-const noonAfter = (s: Simulation) => `${O.nextDay(s.today(), 1)}T17:00:00Z`;
-/** Two phases: stop every fault and finish the work today, then let a night pass and look for anything left behind. */
+/** Two phases: stop every fault and finish the work today. Then let a night pass, or the days until the last recovery is paid, and look for
+ * anything left behind. */
 export async function transitionToLivenessMode(sims: readonly Simulation[], jump: (at: string) => Promise<void>) {
-  const from = O.nextDay(sims[0]!.workload.start.slice(0, 10), -1), recent = sims.length > 1 ? 12 : 400;
+  const from = O.nextDay(sims[0]!.workload.start.slice(0, 10), -1);
   const guard = (s: Simulation, work: () => Promise<void>) => s.faulty("heal", work);
   await Promise.all(sims.map((s) => guard(s, () => settleUp(s))));
-  await jump(noonAfter(sims[0]!));
-  await Promise.all(sims.map((s) => guard(s, () => nothingStuck(s, from, recent))));
+  const [tomorrow, paid] = [O.nextDay(sims[0]!.today(), 1), recoveriesPaid(sims).sort().at(-1) ?? ""];
+  await jump(`${paid > tomorrow ? paid : tomorrow}T17:00:00Z`);
+  await Promise.all(sims.map((s) => guard(s, () => letGo(s))));
+  await Promise.all(sims.map((s) => guard(s, () => nothingStuck(s, from))));
 }
 
 type Branch = Extract<Act, { kind: "branch" }>;
@@ -158,7 +165,8 @@ export async function branch(s: Simulation, a: Branch, crew?: Crew) {
     if (!crew) return;
     const own = new Crew(sim, new Random(BigInt(s.workload.seed) * 1_000n + BigInt(i + 1)), crew, `b${i}-`);
     for (let n = 0; n < 5; n++) for (const act of own.turn()) await sim.attempt(act);
-    recorded[i] = sim.trace;
+    // Healing goes on writing to this trace, with IDs that mean nothing in a replay. Keep what the crew did, and only that.
+    recorded[i] = structuredClone(sim.trace);
   }));
   s.sometimes("branch_from_checkpoint");
   // A failure is made smaller right here, on fresh copies of the same checkpoint. No week has to be replayed for it.

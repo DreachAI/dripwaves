@@ -175,9 +175,17 @@ export class Crew {
     return this.recent(rows);
   }
   credited(key: string) { return [...this.s.bills].some(([, b]) => `${b.client}/${b.end}` === key && b.amounts.some((m) => m.kind === "credit" || m.kind === "writeoff")); }
-  /** One invoice for the week, nothing corrected on it and nothing still on its way to it. */
+  /** One line on a taxed invoice, so rounding a credit's tax by line or by invoice gives the same cent. drip-v2 rounds by line, the
+   * books by invoice; attack-24 keeps that difference red. Here it would put every later total of the client one cent off. */
+  oneLine(client: string, end: string) {
+    if (!this.s.workload.clients.find((x) => x.id === client)?.tax) return true;
+    const sheets = [...this.s.sheets.values()].filter((x) => x.end === end && this.s.job(x.job).client === client);
+    return sheets.length === 1 && sheets.every((x) => O.over(O.sum(x.days.map((h) => O.q(h))), O.q(40))[0] === 0n && O.q(x.bonus)[0] === 0n && !x.reimburse &&
+      this.s.card(x.job).terms.every(({ from }) => from <= addDay(end, -6) || from > end));
+  }
+  /** One invoice for the week that may take a credit, nothing corrected on it and nothing still on its way to it. */
   only(client: string, end: string) {
-    return [...this.s.bills].filter(([, b]) => b.client === client && b.end === end && b.subtotal > 0n).length === 1 &&
+    return this.oneLine(client, end) && [...this.s.bills].filter(([, b]) => b.client === client && b.end === end && b.subtotal > 0n).length === 1 &&
       this.active(end).filter((j) => j.client === client).every((j) => this.s.sheets.get(`${j.id}/${end}`)?.approved);
   }
   /** New hours for a finished week, through approval and a corrected invoice. */
@@ -250,7 +258,8 @@ const ACTIONS: Record<string, Action> = {
     const at = x.days.findLastIndex((h) => h !== "0"), days = x.days.map((h, i) => i === at ? "0" : h), j = c.s.job(x.job);
     if (at < 1 || c.roomBelow(j.client, x.end) < 60_000n) return null;
     c.memory.busy.push(`${j.worker}/${x.end}`);
-    const later = j.id === "fay-cargo" && c.rng.chance(ratio(1, 2));
+    // Later pay can only give back what was paid in this same quarter.
+    const later = j.id === "fay-cargo" && c.rng.chance(ratio(1, 2)) && O.quarterOf(c.checks(j.worker, x.end)[0]!.payDate) === O.quarterOf(c.s.today());
     return [...c.paper(c.checks(j.worker, x.end)[0]!), ...c.revise(x, days), { kind: "recover", client: j.client, end: x.end, worker: j.worker, mode: c.mode(),
       ...(later ? { limit: "20" } : { choice: c.rng.pick(["outside", "waive"] as const) }) }];
   } },
@@ -338,7 +347,7 @@ export const PERSONAS = Object.fromEntries(Object.entries(ACTIONS).map(([name, {
 /** One week after another: hours, approval, invoices, payroll and the bank, with the crew's own ideas in between. */
 export async function* danger(c: Crew, { from, weeks }: Swarm): AsyncGenerator<Act> {
   const { s, rng } = c, on = (name: string) => (c.weights.get(name) ?? 0) > 0, later: { job: string; end: string }[] = [];
-  let newBank: { end: string; step: number } | undefined;
+  let newBank: { end: string; step: number; ready?: string } | undefined;
   const branchAt = Math.floor(weeks / 2), redateAt = "2026-12-27";
   for (let n = 0; n < weeks; n++) {
     const end = addDay(from, 7 * n + 6), monday = addDay(end, 1);
@@ -397,7 +406,9 @@ export async function* danger(c: Crew, { from, weeks }: Swarm): AsyncGenerator<A
       for (const [client, e] of pairs) if (s.owed(client, e) > 0n) {
         const bank = client === "rail" || client === "wire", jan = e === redateAt && client === "cargo" && s.today() <= "2026-12-31";
         // The bank closed this account. Until a new one is tested, the client's worker is paid on paper.
-        const closed = c.memory.closed.includes(client), deposit = bank && !closed;
+        // Nacha gives the bank three banking days to reject the $0.00 test, and a holiday is not one.
+        const testing = client === "wire" && newBank?.step === 2 && monday < newBank.ready!;
+        const closed = c.memory.closed.includes(client) || testing, deposit = bank && !closed;
         const payDate = bank ? addDay(monday, 2) : jan ? "2026-12-31" : undefined;
         if (on("stale") && rng.chance(ratio(1, 10))) yield { kind: "pay", client, end: e, mode: "stale", expect: "conflict", ...(payDate && { payDate }) };
         yield { kind: "pay", client, end: e, mode: c.mode(), ...(payDate && { payDate }) };
@@ -422,6 +433,7 @@ export async function* danger(c: Crew, { from, weeks }: Swarm): AsyncGenerator<A
         const paid = () => c.checks(worker, e).findLast((k) => k.locked)!;
         if (client === "wire" && newBank?.step === 1) {
           newBank.step = 2;
+          newBank.ready = O.bankingDaysAfter(O.bankDate(payDate!, monday, 1), 3);
           yield { ...ach, prenote: true };
           yield* c.paper(paid());
         } else if (on("bank-return") && n > 0 && !newBank && rng.chance(ratio(1, 3))) {
@@ -434,6 +446,8 @@ export async function* danger(c: Crew, { from, weeks }: Swarm): AsyncGenerator<A
         } else yield { ...ach, sent: true };
         if (client === "wire" && newBank?.step === 2 && newBank.end < addDay(e, -7)) {
           newBank.step = 3;
+          // The bank may only pay it again inside the quarter it was first paid in. After that it takes a paper check.
+          if (O.quarterOf(O.bankDate(payDate!, monday, 1)) !== O.quarterOf(addDay(newBank.end, 3))) { yield* c.paper(c.checks(worker, newBank.end).findLast((k) => k.locked)!); continue; }
           yield { kind: "lock", client, end: newBank.end, ach: true };
           yield { kind: "ach", client, end: newBank.end, payDate: addDay(newBank.end, 3), prepared: monday, sent: true };
         }

@@ -100,6 +100,30 @@ test("a single corrupted field names only its own rule", () => {
   for (const rule of ["N05", "N06", "N07", "N08", "N09", "N14", "N15", "N16", "N20", "N21", "N22", "N23", "N24", "N28", "N30", "N31", "N32", "N34", "N35", "N36", "N37", "N38"])
     assert.deepEqual(checks(corrupt[rule]!()), [rule]);
 });
+test("a bank file must match the fixture's transaction codes and entry class exactly", () => {
+  const says = (rows: string[]) => O.achEntries(O.nacha(rows.join("\n") + "\n")).map(O.achLine);
+  const want = [O.achDeposit("checking", BANK, "0012345", 12345n), O.achDeposit("savings", OTHER, "0012345", 500n)].map(O.achLine);
+  assert.deepEqual(want, ["PPD:22:021000021:0012345:123.45", "PPD:32:121042882:0012345:5.00"]);
+  assert.deepEqual(says(base()), want);
+  assert.deepEqual(says(file([{ entries: [{ code: "23", amount: 0 }, { code: "33", amount: 0 }] }])),
+    (["checking", "savings"] as const).map((type) => O.achLine(O.achDeposit(type, BANK, "0012345", null))));
+  // Each of these is a well-formed file. Only the fixture knows that it is the wrong one.
+  const wrong = { "22 PPD as 32 PPD": edit(base(), 2, 2, "32"), "32 PPD as 22 PPD": edit(base(), 3, 2, "22"),
+    "22 CCD": edit(base(), 1, 51, "CCD"), "22 TEL": edit(base(), 1, 51, "TEL") };
+  for (const [name, rows] of Object.entries(wrong)) {
+    assert.deepEqual(checks(rows), [], name);
+    assert.notDeepEqual(says(rows), want, name);
+  }
+});
+test("a COR entry must carry a 98 notice of change", () => {
+  const cor = (e: Partial<E>) => checks(one({ amount: 0, ...e }, { sec: "COR" }));
+  assert.deepEqual(cor({ code: "21", addenda: [back("C01", [[36, "987654"]])] }), []);
+  assert.deepEqual(cor({}), ["N27"], "22 for $0.00 and no addendum");
+  assert.ok(cor({ code: "21" }).includes("N27"), "21 for $0.00 and no addendum");
+  assert.ok(cor({ addenda: [pay05()] }).includes("N27"), "a payment note is not a notice");
+  assert.ok(cor({ code: "21", addenda: [back("R01")] }).includes("N27"), "a return is not a notice");
+  assert.ok(cor({ code: "21", addenda: [back("C01")] }).includes("N27"), "a notice without the corrected data");
+});
 test("an all-zero routing number, a wrong digit, a two-block-wide hash and a full amount", () => {
   assert.ok(checks(one({ bank: "000000000" })).includes("N18"));
   assert.equal(O.routingCheckDigit("02100002"), 1);

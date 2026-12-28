@@ -61,7 +61,7 @@ const acts = z.discriminatedUnion("kind", [
   step("refund", { client: key, amount: nonnegative, employer: key.optional() }),
   step("export", { from: day, through: day }),
   step("aging", { day }),
-  step("review-week", { day, end: day, worker: key }),
+  step("review-week", { day, end: day, worker: key, client: key.optional() }),
   step("wc", { job: key, end: day }),
   step("pay", { client: key, end: day, payDate: day.optional() }),
   step("redate", { client: key, end: day, worker: key, payDate: day }),
@@ -601,6 +601,8 @@ function quarter(seed: number): Workload {
         { kind: "record", job: "worker-1-a", end, days: weekdays([5, 5, 5, 5, 4]), mode: replay },
         { kind: "approve", end, jobs: ["worker-1-a"], mode: replay },
         { kind: "bill", client: "service", end, as: "service-corrected", mode: replay },
+        { kind: "rate", job: "worker-27-a", from: addDay(end, -4), pay: jobs[26]!.pay, bill: "62", end, reprice: true, mode: replay },
+        { kind: "bill", client: "trade", end, as: "trade-rate-reissue", mode: replay },
         { kind: "vendor", company: "cash-vendor", invoice: "cash-clock-0", end, issue: true, mode: replay },
         { kind: "receipt", client: "cash-clock", as: "cash-trigger", invoice: "cash-clock-0", amount: "3850", msp: "150" },
         { kind: "vendor", company: "cash-vendor", invoice: "cash-clock-0", end },
@@ -648,7 +650,7 @@ function quarter(seed: number): Workload {
       });
       if (week === 1) acts.push({ kind: "paper-check", client: "service", end, worker: "worker-1", number: "401",
         positivePay: true, mode: replay }, { kind: "certified", job: "worker-12-a", end },
-        { kind: "wc", job: "worker-12-a", end }, { kind: "review-week", day: close, end, worker: "worker-1" });
+         { kind: "wc", job: "worker-12-a", end }, { kind: "review-week", day: close, end, worker: "worker-1", client: "terms" });
     }
     acts.push({ kind: "aging", day: close }, { kind: "register", end: close, period: "year" },
       { kind: "export", from: since, through: close, at: noon(addDay(close, 1)) });

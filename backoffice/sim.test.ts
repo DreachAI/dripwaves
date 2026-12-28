@@ -794,9 +794,13 @@ class Simulation {
       and application_id = ${applicationId} and data->>'day' = ${a.day} and data->>'mark' = 'call_off'`;
     this.check("I13", "replayed worker SMS marks one call-off", 1, await this.w.count`activity where kind = 'attendance'
       and application_id = ${applicationId} and data->>'day' = ${a.day} and data->>'mark' = 'call_off'`);
-    if (row) this.check("I13", "call-off opens an ATS cover offer", 1, await this.w.count`chat
+    const offers = row ? await this.w.admin<{ input: unknown }[]>`select data#>'{approval,input}' as input from chat
       where data->'approval'->>'operation' = 'ats.send_placement_text'
-        and data#>>'{approval,input,refill,attendanceMarkId}' = ${row.id}`);
+        and data#>>'{approval,input,refill,attendanceMarkId}' = ${row.id}` : [];
+    if (!this.check("I13", "call-off opens an ATS cover offer", 1, offers.length)) return;
+    const send = ao["ats.send_placement_text"];
+    const queued = await this.plan(send, offers[0]!.input, "queued", "replay");
+    this.check("I13", "approving cover queues one replacement shift offer", 1, "queued" in queued ? queued.queued : null, opKey(send.name));
   }
   async separate(a: Extract<Act, { kind: "separate" }>) {
     const { id: applicationId, jobId } = this.card(a.job);
@@ -1095,11 +1099,36 @@ class Simulation {
     await this.plan(bo["backoffice.report"], { ...window, view: "separation", claimantId: personId }, "reported");
     await this.plan(bo["backoffice.unemployment_claims"], { personId });
     const statements = bo["backoffice.statements"];
-    const { eligible } = await this.plan(statements, { changeId: this.press() }, "statements");
+    const changeId = this.press();
+    const { eligible } = await this.plan(statements, { changeId }, "statements");
     const expected = [...this.movements].filter(([, m]) => O.receivables(m).ar > 0n)
       .map(([client]) => must(this.clients.get(client), client));
     this.check("I4", "statement eligibility agrees with open client balances", sorted(expected),
       sorted([...new Set(eligible.map(({ companyId }) => companyId))]), opKey(statements.name));
+    if (!a.client) return;
+    const companyId = must(this.clients.get(a.client), a.client);
+    const matches = eligible.filter((v) => v.companyId === companyId);
+    if (!this.check("I4", "fixture statement has one legal-employer balance", 1, matches.length, opKey(statements.name))) return;
+    const contactId = await this.w.seed.person({ companyId, kind: "contact", name: "Fixture accounts" });
+    await this.w.seed.identity({ personId: contactId, kind: "email", handle: `${a.client}@client.example`, consent: "consented" });
+    const { employerId } = matches[0]!;
+    const op = bo["backoffice.draft_statement"], settle = backoffice.settles["backoffice.draft_statement"];
+    const draft = () => this.timed(op.name, () => this.w.through(op, settle, { companyId, employerId, changeId }, STEVE));
+    const first = await draft();
+    if (!planned(first) || first.status !== "drafted") {
+      this.mark(opKey(op.name), "FAIL");
+      throw new ProductFault(`${op.name}: ${JSON.stringify(first)}`);
+    }
+    const { ar, unapplied } = O.receivables(this.movements.get(a.client) ?? []);
+    const [saved] = await this.w.admin<{ body: string | null; files: { name: string }[] | null }[]>`
+      select data->>'body' as body, data->'files' as files from activity where id = ${first.draftId}::uuid`;
+    const amount = saved?.body?.match(/Total owed: USD (\d+\.\d{2})/)?.[1];
+    this.check("I4", "saved statement ties to A/R and attaches one open invoice",
+      [fixed(ar - unapplied), 1], [amount, saved?.files?.filter((f) => f.name.endsWith(".pdf")).length], opKey(op.name), opKey(op.name, "settles"));
+    const before = await effects(this.w);
+    const repeated = await draft();
+    this.check("I10", "statement replay keeps the same draft and effects", [first.draftId, true],
+      [planned(repeated) && repeated.draftId, isDeepStrictEqual(before, await effects(this.w))], opKey(op.name, "settles"));
   }
   async wc(a: Extract<Act, { kind: "wc" }>) {
     const jobId = this.card(a.job).jobId, changed = bo["backoffice.correct_wc"];

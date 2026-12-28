@@ -72,6 +72,8 @@ W-2 hourly nonexempt unless said, workweek starting Monday, pay rounded to the c
 | quarter CA meal (seed 1) | Eight worked hours at $24 with no meal + one confirmed hour at $24 = **$216.00** in that workweek, still only eight worked hours. | California meal-period FAQ above |
 | quarter recovery (seed 1) | Three $28 corrections to already paid work. Payroll takes at most $20 of the first debt per check; the second is recorded as outside cash, not a change to taxable wages; the third is waived. | Fixture rate and recorded recovery choices |
 | quarter tax hold (seed 1) | Two half-hours at $25 total **$25.00**. Mock withholding of $42.50 would overdraw the check; leave it unpayable, then discard it. | Mock fixture, not production tax |
+| quarter retrospective rate | After the invoice is issued, a revised rate starts on the first week's Wednesday. At 24 eligible hours, $62 instead of $60 adds **$48.00** to the trade invoice and leaves gross pay unchanged. | Dated fixture placement agreement |
+| quarter client statement | Two $4,000.00 invoices less $4,022.72 in cash leave **$3,977.28** due. The real saved draft attaches just the one open invoice; outbound delivery is not tested. | Fixture client A/R and oldest-first remittance |
 | chaos scoped reissue | On the corrected OH line, three additional hours at $53 add **$159.00** and only that line's **$15.00** concession is reversed. Other workers' unchanged lines are not reversed. | Fixture split by document line; not a tolerance |
 
 The seeded schedule includes federal rates and state thresholds: [AK Stat. 23.10.060](https://www.akleg.gov/basis/statutes.asp#23.10.060),
@@ -95,7 +97,7 @@ Run from the `dripwaves` checkout:
 
 `--case 9a` selects one case. `--ref` pins an ancestor of live `drip-v2 origin/main`;
 the latter is fetched into a disposable Git mirror, never into the source checkout.
-Each run prints its local artifact directory. `report.json` holds each comparison, per-operation latency/SQL counts,
+Each run prints its local artifact directory. `report.json` holds findings, comparison counts, per-operation latency/SQL counts,
 the reference SHA, coverage, memory peaks, and the product's SQL-budget flags. `report.md` is the readable verdict.
 `workload.json` contains the complete set and `out/seed-N.json` contains a single replayable workload. The reducer
 prioritizes failures outside gross pricing, tries candidates against fresh PostgreSQL/Node processes, and saves

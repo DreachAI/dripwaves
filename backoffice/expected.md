@@ -133,3 +133,6 @@ A bulk approval is a sequence of 50-person presses. One timeout does not unappro
 The oracle carries only the chunks whose press actually succeeded, including the winning contender on a
 double, and checks their work against persisted hours. A loser is still a finding, not a missing paycheck,
 and a refused press with no winning contender is not replayed as though it had committed.
+
+See the [AWS campaign report](evidence/slices-5-6.md) for the measured scale limits and the
+[reproduced redate defect](evidence/redate-recovery.seed-1.min.json).

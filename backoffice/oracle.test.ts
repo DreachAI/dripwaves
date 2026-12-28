@@ -150,3 +150,20 @@ test("wage rules against hand-worked cases", () => {
   const db = O.davisBacon({ prevailing: O.q(30), actual: O.q(28), cashFringe: O.q(10), regular: O.q(40), overtime: O.q(4) });
   assert.deepEqual([db.base, db.overtime, db.total], [O.q(30), O.q(220), O.q(1820)]);
 });
+test("a refused credit leaves what was credited so far unchanged", () => {
+  const issued: O.CreditLine[] = [{ id: "a", amount: 200_000n, tax: 14_500n, credited: 0n, returned: 0n }], before = structuredClone(issued);
+  const refused = O.creditByLine(issued, 5_000n);
+  assert.deepEqual(issued, before, "a prediction alone changes nothing");
+  // $50.00 at 7.25% is $3.625, so $3.63. Had the refused credit stayed, the next would be 7.25 - 3.63 = $3.62.
+  assert.equal(O.creditByLine(issued, 5_000n).tax, 363n);
+  assert.equal(O.creditByLine(refused.lines, 5_000n).tax, 362n);
+});
+test("a credit is split over the lines, and each line rounds its own tax", () => {
+  const line = (id: string, amount: bigint, tax: bigint): O.CreditLine => ({ id, amount, tax, credited: 0n, returned: 0n });
+  const lines = [line("a", 200_000n, 12_000n), line("b", 200_000n, 12_000n), line("c", 15_000n, 900n)];
+  const first = O.creditByLine(lines, 5_000n);
+  assert.deepEqual([first.tax, first.lines.map((l) => l.credited), first.lines.map((l) => l.returned)], [301n, [2_410n, 2_409n, 181n], [145n, 145n, 11n]]);
+  const rest = O.creditByLine(first.lines, 410_000n);
+  assert.equal(first.tax + rest.tax, 24_900n, "the whole invoice returns the whole tax");
+  assert.deepEqual(O.creditByLine(lines, 5_000n, "c").lines.map((l) => l.credited), [0n, 0n, 5_000n]);
+});

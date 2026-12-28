@@ -3,7 +3,7 @@
 **MOCKED (not proven): Vertex payroll tax, ADP filings, bank settlement, Kanmon funding, email and SMS delivery.** Every tax cent here is a fixture. A bank file is checked for its format; no bank has seen one.
 
 - drip-v2: `610ee4d81e72c54c2a1a47c8da62a37bc7f482e5`, `origin/main` when the final runs were pinned. drip-v2 was only read; planted bugs exist in memory alone.
-- Simulator: every run below used one local build, stamped `4063b1bc172c06d7e9e1d1924ff5e688790ea150` in its artifacts. It was then squashed with this report into the commit you are reading. The code is the same.
+- Simulator: every run below used one local build, stamped `2c82ff470c06d7949aa8b44aa0afeceb220537af` in its artifacts. It was then squashed with this report into the commit you are reading. The code is the same.
 - AWS Testbox, PostgreSQL 18, four shards.
 - drip-v2 `origin/main` is now `97bcf96`. An outside review of the first version of this report confirmed four of its six findings there on its own. This campaign was **not** run again on it: it adds paycheck holds and paper-check printing, which the simulator has no cases for yet.
 
@@ -13,11 +13,11 @@
 
 | Run | drip-v2 | Verdict | Jobs | Findings | Reruns after a PostgreSQL crash | Artifacts |
 |---|---|---|---:|---:|---:|---|
-| `self-test` | `610ee4d81e` | PASS | 51 | 0 | 0 | `/tmp/opencode/backoffice.5r1Jt6` |
-| `quick` | `610ee4d81e` | PASS | 59 | 0 | 0 | `/tmp/opencode/backoffice.d8vRsB` |
-| `guards` | `610ee4d81e` | PASS | 7 | 0 | 0 | `/tmp/opencode/backoffice.ZnZLbw` |
-| `attacks` | `610ee4d81e` | FAIL | 33 | 8 | 0 | `/tmp/opencode/backoffice.TbSFIh` |
-| `danger-room` | `610ee4d81e` | FAIL | 8 | 2 | 0 | `/tmp/opencode/backoffice.Qh7hC5` |
+| `self-test` | `610ee4d81e` | PASS | 51 | 0 | 0 | `/tmp/opencode/backoffice.64twuP` |
+| `quick` | `610ee4d81e` | PASS | 59 | 0 | 0 | `/tmp/opencode/backoffice.Ycshec` |
+| `guards` | `610ee4d81e` | PASS | 7 | 0 | 0 | `/tmp/opencode/backoffice.OXqpLY` |
+| `attacks` | `610ee4d81e` | FAIL | 33 | 8 | 0 | `/tmp/opencode/backoffice.tQDJ4P` |
+| `danger-room` | `610ee4d81e` | FAIL | 8 | 2 | 0 | `/tmp/opencode/backoffice.lwe6FF` |
 
 ## REAL DRIP-V2 FINDINGS
 
@@ -88,6 +88,7 @@ The first version of this report counted these two as bugs 4 and 6. A review sho
 ## What changed after the review
 
 - **Books stay independent.** A saved credit memo is never copied into the expected totals and never chooses between two of them. See observation A.
+- **A refused credit leaves nothing behind.** What each line has given back is kept only once a credit is issued. A unit test covers it, and one run on drip-v2 with a refused credit and two good ones after it matched to the cent.
 - **Multi-line taxed credits** are back in the swarm after a second review; the first repair had left them out. A campaign that never reaches such a credit or its preview now fails.
 - **Bank files** are compared by exact transaction code (22, 32, 23, 33) and entry class (PPD). A COR entry without its 98 notice breaks rule N27. New unit tests cover both.
 - **Recorded branches** hold only what the crew did. No recorded branch has a generated ID in it, and the whole recorded run of seed 5, with its three branches, was replayed and passed.
@@ -184,7 +185,7 @@ The 22 briefed attacks are 29 cases. 23 to 26 were added for what the swarm or a
 | attack-20-ca-production-bonus | 4 | 18 | pass | — |
 | attack-21-zero-baseline | 17 | 72 | pass | — |
 | attack-21-redate-year | 15 | 49 | pass | — |
-| attack-23-same-day-overtime | 18 | 20 | fail | I2 the same week costs every client the same ×1: expected `["1903.50"]`, got `["1903.50", "1937.50"]` |
+| attack-23-same-day-overtime | 18 | 20 | fail | I2 the same week costs every client the same ×1: expected `["1937.50"]`, got `["1903.50", "1937.50"]` |
 | attack-25-correction-stays-put | 11 | 38 | fail | I4 surface: issued invoice list ×1: expected `{"total": "1000.00", "open": "1000.00", "word": "Open"}`, got `{"total": "1000.00", "open": "400.00", "word": "Open"}`; I4 surface: invoice aging ×1: expected `"1000.00"`, got `"400.00"`; I4 surface: overdue alert ×1: expected `"1000.00"`, got `"400.00"`; I4 surface: payment sheet ×1: expected `"1000.00"`, got `"400.00"`; I4 receipt: unexpected refusal or crash ×1: expected `"expected operation to complete"`, got `"backoffice.issue_invoice: expected issued, got {\"status\":\"refused\",\"reason\":\"invalid_input\",\"line\":\"Payment exceeds what is owed on the chosen invoices.\"}"` |
 | attack-26-moved-week-hours | 6 | 19 | fail | I1 regular/OT hours: pat ×1: expected `["40", "5"]`, got `["45", "0"]` |
 | attack-24-credit-tax-cents | 6 | 27 | pass | — |

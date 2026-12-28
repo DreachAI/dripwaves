@@ -195,6 +195,23 @@ export function creditTax(concession: bigint, base: bigint, tax: bigint) {
   return base === 0n ? 0n : rounded(fraction(concession * tax, base), 0);
 }
 
+export interface CreditLine { id: string; amount: bigint; tax: bigint; credited: bigint; returned: bigint }
+/** A credit split over the lines still open, each line rounding its own running tax. Pure: the caller keeps `lines` only once the credit is issued. */
+export function creditByLine(lines: readonly CreditLine[], amount: bigint, lineId?: string): { tax: bigint; lines: CreditLine[] } {
+  const open = (l: CreditLine) => l.amount > l.credited && (lineId === undefined || l.id === lineId);
+  const all = lines.filter(open).reduce((n, l) => n + l.amount - l.credited, 0n);
+  let reached = 0n, given = 0n, tax = 0n;
+  const next = lines.map((l) => {
+    if (!open(l)) return l;
+    reached += l.amount - l.credited;
+    const upTo = creditTax(amount, all, reached), credited = l.credited + upTo - given, returned = creditTax(credited, l.amount, l.tax);
+    given = upTo;
+    tax += returned - l.returned;
+    return { ...l, credited, returned };
+  });
+  return { tax, lines: next };
+}
+
 export interface ArMovement {
   kind: "invoice" | "credit" | "cash" | "writeoff" | "msp" | "deposit" | "apply" | "refund";
   amount: bigint;

@@ -190,7 +190,7 @@ export class Simulation {
   /** Where two fair readings of a rule give different cents. Both are worked out here, before drip-v2 is asked. */
   readonly policies: { check: string; byLine: string; byInvoice: string; differenceUsd: string; step: number }[] = [];
   /** Each issued line that was credited, with what the line-by-line rule has given back so far. */
-  readonly creditLines = new Map<string, { id: string; amount: bigint; tax: bigint; credited: bigint; returned: bigint }[]>();
+  readonly creditLines = new Map<string, O.CreditLine[]>();
   /** Principal and tax already credited, by invoice and line. Each memo rounds the running total, never its own share. */
   readonly credited = new Map<string, { principal: bigint; tax: bigint }>();
   readonly invoiced = new Map<string, O.Billing>();
@@ -1296,15 +1296,17 @@ export class Simulation {
         const sofar = this.credited.get(`${bill.id}/${a.job ?? ""}`) ?? { principal: 0n, tax: 0n }, principal = sofar.principal + amount;
         const byInvoice = O.creditTax(principal, base, baseTax) - sofar.tax;
         // drip-v2 rounds a credit's tax for each line, so that is the one expected amount, fixed before the press. Nothing it saves can change it.
-        const byLine = await this.creditTaxByLine(bill, amount, lineId);
+        const { tax: byLine, lines: credited } = O.creditByLine(await this.linesOf(bill), amount, lineId);
+        const result = await press({ companyId: this.clients.get(bill.client), creditInvoiceId: bill.id,
+          reason: "Fixture concession", amountUsd: a.amount, ...(lineId ? { lineId } : {}) });
+        // A refused press never gets here, so it leaves no credit behind.
+        this.creditLines.set(bill.id, credited);
         // Rounding once for the invoice is the other fair reading. Where the two differ, both are listed as a product choice.
         if (byLine !== byInvoice) this.policies.push({ check: "credit tax rounded by line, not by invoice", byLine: fixed(-amount - byLine),
           byInvoice: fixed(-amount - byInvoice), differenceUsd: fixed(byInvoice - byLine), step: this.step });
-        const result = await press({ companyId: this.clients.get(bill.client), creditInvoiceId: bill.id,
-          reason: "Fixture concession", amountUsd: a.amount, ...(lineId ? { lineId } : {}) });
         const [saved] = await this.w.admin<{ total: string }[]>`select total::text from invoice where id = ${result.invoiceId}::uuid`;
         this.check("I3", "partial credit memo total", fixed(-amount - byLine), saved ? fixed(O.cents(saved.total)) : null, opKey(issue.name));
-        if (bill.tax && this.creditLines.get(bill.id)!.length > 1) this.sometimes("multi_line_taxed_credit");
+        if (bill.tax && credited.length > 1) this.sometimes("multi_line_taxed_credit");
         this.credited.set(`${bill.id}/${a.job ?? ""}`, { principal, tax: sofar.tax + byInvoice });
         if (sofar.principal) this.sometimes("sequential_partial_credits");
         const part = { kind: "credit", amount: amount + byLine, day: paidOn } as const;
@@ -1322,27 +1324,16 @@ export class Simulation {
     }
   }
 
-  /** The tax a credit returns when each line rounds its own running total. Worked out from the lines as issued, never from the memo. */
-  async creditTaxByLine(bill: Bill, amount: bigint, lineId?: string) {
-    if (!this.creditLines.has(bill.id)) {
-      const rows = await this.w.admin<{ id: string; amount: string; tax: string }[]>`select id::text, amount::text, coalesce(data->'tax'->>'amount', '0') as tax
-        from line where invoice_id = ${bill.id}::uuid and code <> 'sales_tax' order by id`;
-      const lines = rows.map((r) => ({ id: r.id, amount: O.cents(r.amount), tax: O.cents(r.tax), credited: 0n, returned: 0n }));
-      const total = (of: "amount" | "tax") => fixed(lines.reduce((n, l) => n + l[of], 0n));
-      this.check("I3", "the lines of a credited invoice add up to it", [fixed(bill.subtotal), fixed(bill.tax)], [total("amount"), total("tax")]);
-      this.creditLines.set(bill.id, lines);
-    }
-    const open = this.creditLines.get(bill.id)!.filter((l) => l.amount > l.credited && (!lineId || l.id === lineId));
-    const all = open.reduce((n, l) => n + l.amount - l.credited, 0n);
-    let reached = 0n, given = 0n, tax = 0n;
-    for (const l of open) {
-      reached += l.amount - l.credited;
-      const upTo = O.creditTax(amount, all, reached);
-      l.credited += upTo - given; given = upTo;
-      const owed = O.creditTax(l.credited, l.amount, l.tax);
-      tax += owed - l.returned; l.returned = owed;
-    }
-    return tax;
+  /** The lines of an invoice as issued, with what earlier credits took from each. */
+  async linesOf(bill: Bill) {
+    const known = this.creditLines.get(bill.id);
+    if (known) return known;
+    const rows = await this.w.admin<{ id: string; amount: string; tax: string }[]>`select id::text, amount::text, coalesce(data->'tax'->>'amount', '0') as tax
+      from line where invoice_id = ${bill.id}::uuid and code <> 'sales_tax' order by id`;
+    const lines = rows.map((r) => ({ id: r.id, amount: O.cents(r.amount), tax: O.cents(r.tax), credited: 0n, returned: 0n }));
+    const total = (of: "amount" | "tax") => fixed(lines.reduce((n, l) => n + l[of], 0n));
+    this.check("I3", "the lines of a credited invoice add up to it", [fixed(bill.subtotal), fixed(bill.tax)], [total("amount"), total("tax")]);
+    return lines;
   }
 
   async export(a: { from: string; through: string }, saved = false) {

@@ -64,7 +64,7 @@ None of these is a planted bug. Each file below was replayed alone on the same c
 - **Expected:** 40 h regular and 5 h overtime.
 - **Actual:** **45 h regular and 0 h overtime**. Gross is right at $950.00, because the extra half is paid on a separate line.
 - **Where:** `backoffice/contract/pay.ts:1042` `payHours` does not count the hours of that separate premium line.
-- **Repro:** `5-moved-week-hours.min.json` (attack 26), and `swarm-2-moved-week.min.json` as the swarm shrank it
+- **Repro:** `5-moved-week-hours.min.json` (attack 26), and `swarm-2-moved-week.min.json` from the swarm. The shrinker stopped before that file was minimal and left a bill whose hours it had already cut, which failed on its own. I removed that act and three others by hand; the file now fails only on the hours
 
 ### 6. An issued invoice loses its remittance details when the firm changes its tax number (low)
 

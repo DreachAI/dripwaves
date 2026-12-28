@@ -24,7 +24,7 @@ import { effects, trackEffects } from "./effects.ts";
 import { gaps, type Gap } from "./gaps.ts";
 import { attacks } from "./attacks.ts";
 import { guards } from "./guards.ts";
-import { ALWAYS, branch, MANDATORY, swarm, transitionToLivenessMode, type Milestone } from "./danger-room.ts";
+import { ALWAYS, branch, MANDATORY, swarm, WANTED, transitionToLivenessMode, type Milestone } from "./danger-room.ts";
 import * as O from "./oracle.ts";
 import { AI_REVIEW, ao, bo, fixed, MOCK_EMPLOYER_TAX, MOCK_TAX, must, opKey, ProductFault, sorted } from "./support.ts";
 import { decode, type Act, type Job, type Run, type Workload } from "./workload.ts";
@@ -803,6 +803,9 @@ export class Simulation {
   async approve(a: Extract<Act, { kind: "approve" }>) {
     const sheets = a.jobs.map((j) => must(this.sheets.get(`${j}/${a.end}`), `hours ${j}/${a.end}`));
     const approvals = sheets.map((s) => ({ applicationId: this.card(s.job).id, revisionId: s.revision }));
+    // The client's week is already billed, and this worker was left out of it.
+    if (sheets.some(({ job: id }) => { const j = this.job(id); return this.billedAs.has(`${j.client}/${a.end}`) && !this.checksByWorker.get(j.worker)?.some((c) => c.end === a.end); }))
+      this.sometimes("approval_after_cutoff");
     if (a.portal) {
       const link = await this.portal(a.portal);
       if (a.all) {
@@ -1849,7 +1852,7 @@ export class Simulation {
       case "question": return this.question(a);
       case "attendance": return this.attendance(a);
       case "call-off": return this.callOff(a);
-      case "separate": return this.separate(a);
+      case "separate": await this.separate(a); this.sometimes("termination"); break;
       case "opening": return this.opening(a);
       case "w4": return this.w4(a);
       case "i9": return this.i9(a);
@@ -2052,7 +2055,7 @@ test(job.id, async () => {
   if (sim?.blockedActs.length && !findings.length) error ??= "Dependent acts were blocked without a classified finding";
   console.log("SIM_RESULT " + JSON.stringify({
     ...job, stamp: O.MOCKS, status: error ? "harness" : findings.length ? "fail" : "pass", error, findings, checked: sim?.checked ?? {},
-    ...(job.workload.acts.some((a) => ["swarm", "branch", "heal"].includes(a.kind)) && sim ? { workload: { ...job.workload, acts: sim.trace }, sometimes: Object.fromEntries([...MANDATORY.map((name) => [name, 0]), ...sim.milestones]),
+    ...(job.workload.acts.some((a) => ["swarm", "branch", "heal"].includes(a.kind)) && sim ? { workload: { ...job.workload, acts: sim.trace }, sometimes: Object.fromEntries([...[...MANDATORY, ...WANTED].map((name) => [name, 0]), ...sim.milestones]),
       always: ALWAYS, branchMinima: sim.branchMinima } : {}),
     coverage: sim?.coverage ?? {}, metrics: sim?.metrics() ?? {}, clock: sim?.probes ?? [], mutationApplied,
     ceiling_only: sim?.ceilings ?? [], blocked: sim?.blockedActs ?? [],

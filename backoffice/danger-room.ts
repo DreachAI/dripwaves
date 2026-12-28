@@ -17,9 +17,11 @@ export const ALWAYS: Record<O.Invariant, string> = {
 /** Situations a campaign must actually reach. A green run that never got there proves nothing, so zero hits fails it. */
 export const MANDATORY = ["sequential_partial_credits", "payment_reversal_reopens_invoice", "ach_return_and_reissue", "hours_zero_baseline_and_re_revision",
   "preview_vs_commit_parity", "idempotency_replay_and_conflict", "liveness_drained_after_chaos", "year_boundary_redate_or_rollover"] as const;
-export type Milestone = (typeof MANDATORY)[number] | "lost_answer_retried" | "stale_press_refused" | "lock_against_discard_race" | "branch_from_checkpoint"
-  | "short_check_across_three_invoices" | "write_off_after_partial_payment" | "corrected_bank_retry" | "backdated_start" | "state_transfer" | "termination"
-  | "void_and_reissue" | "approval_after_cutoff" | "refund_of_unused_credit" | "bank_test_before_money";
+/** Also counted and shown, zero or not, but a zero here does not fail the campaign. */
+export const WANTED = ["lost_answer_retried", "stale_press_refused", "lock_against_discard_race", "branch_from_checkpoint", "short_check_across_three_invoices",
+  "write_off_after_partial_payment", "corrected_bank_retry", "backdated_start", "state_transfer", "termination", "void_and_reissue", "approval_after_cutoff",
+  "refund_of_unused_credit", "bank_test_before_money"] as const;
+export type Milestone = (typeof MANDATORY)[number] | (typeof WANTED)[number];
 
 type Database = { admin: World["admin"] };
 const nameOf = (w: Database) => must(w.admin.options.database, "database name");

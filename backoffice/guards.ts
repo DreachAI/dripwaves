@@ -93,6 +93,9 @@ const dollarsIn = (value: unknown, at: string) => {
   if (!found.length) throw new ProductFault(`isolation: no totals in ${at}`);
   return found;
 };
+/** Every dollar field anywhere in an answer, by name. Each must be zero by itself, so a plus and a minus never cancel out. */
+const everyDollar = (value: unknown): [string, string][] => !value || typeof value !== "object" ? [] :
+  Object.entries(value).flatMap(([key, v]) => key.endsWith("Usd") && v !== null && typeof v !== "object" ? [[key, String(v)] as [string, string]] : everyDollar(v));
 /** Every row and every dollar total in an answer. A report that changes shape stops the check instead of passing it. */
 const contents: Record<string, (r: Read) => { rows: unknown[]; usd: string[] }> = {
   "backoffice.pay_register": (r) => ({ rows: below(r.rows, "register"), usd: [...dollarsIn(r.totals, "register totals"), ...dollarsIn(r.complete, "register"), ...column(r.rows, "Gross")] }),
@@ -135,8 +138,8 @@ async function sealed(s: Simulation, name: string, label: string, press: () => P
   let ok: boolean;
   if (read) {
     const shown = result && planned(result) ? read(result as never) : null;
-    ok = s.check("I14", `${name}: ${label} sees no row and no dollar`, { answered: true, rows: [], usd: "0.00", written: writes, kept: true },
-      { answered: !!shown, rows: shown?.rows ?? word, usd: shown ? fixed(shown.usd.reduce((n, v) => n + O.cents(v), 0n)) : null, written: rows, kept });
+    ok = s.check("I14", `${name}: ${label} sees no row and no dollar`, { answered: true, rows: [], usd: [], written: writes, kept: true },
+      { answered: !!shown, rows: shown?.rows ?? word, usd: shown ? [...shown.usd.map((v) => ["", v] as const), ...everyDollar(result)].filter(([, v]) => O.cents(v) !== 0n) : null, written: rows, kept });
     const mine = await own() as Parameters<typeof wordOf>[0];
     const held = planned(mine) ? read(mine as never) : { rows: [], usd: [] };
     ok = s.check("I14", `${name}: the firm itself gets rows and money from the same question`, { rows: true, money: true },

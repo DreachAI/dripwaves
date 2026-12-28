@@ -1592,21 +1592,21 @@ export class Simulation {
     const deposits = parsed.batches.flatMap((batch) => batch.entries).filter((e) => e.amount > 0n);
     const day = O.bankDate(a.payDate, a.prepared, 1);
     this.check("I9", "effective Federal Reserve banking day", [day], [...new Set(parsed.batches.map((b) => b.effective))], route, lane);
-    const expected = this.checks.filter((c) => c.end === a.end && c.client === a.client && c.locked && !c.voided).flatMap((c) => {
+    // The workload says which file this must be: a $0.00 test of each account, or the pay itself. The file never decides.
+    const kind = a.prenote ? "test" : "pay";
+    const expected = a.prenote ? (this.jobsByClient.get(a.client) ?? []).flatMap(({ worker }) => {
+      const bank = this.person(worker).bank;
+      return bank ? [`${bank.routing ?? ROUTING}:${bank.account}:0.00:${kind}`, ...(bank.split ? [`${ROUTING}:0002222:0.00:${kind}`] : [])] : [];
+    }) : this.checks.filter((c) => c.end === a.end && c.client === a.client && c.locked && !c.voided).flatMap((c) => {
       const bank = this.person(c.worker).bank;
       if (!bank) return [];
-      const split = bank.split ? O.cents(bank.split) : 0n, routing = bank.routing ?? ROUTING;
-      return [`${routing}:${bank.account}:${fixed(c.net - split)}`, ...(split ? [`${ROUTING}:0002222:${fixed(split)}`] : [])];
+      const split = bank.split ? O.cents(bank.split) : 0n;
+      return [`${bank.routing ?? ROUTING}:${bank.account}:${fixed(c.net - split)}:${kind}`, ...(split ? [`${ROUTING}:0002222:${fixed(split)}:${kind}`] : [])];
     });
-    if (a.prenote) {
-      this.check("I9", "prenote amounts and accounts",
-        sorted((this.jobsByClient.get(a.client) ?? []).flatMap(({ worker }) => {
-          const bank = this.person(worker).bank;
-          return bank ? [`${bank.routing ?? ROUTING}:${bank.account}`, ...(bank.split ? [`${ROUTING}:0002222`] : [])] : [];
-        })), sorted(parsed.batches.flatMap((b) => b.entries).filter((e) => e.amount === 0n).map((e) => `${e.routing}:${e.account}`)), route, lane);
-    } else this.check("I9", "direct deposits by bank and account", sorted(expected), sorted(deposits.map((e) => `${e.routing}:${e.account}:${fixed(e.amount)}`)), route, lane);
+    this.check("I9", a.prenote ? "prenote amounts and accounts" : "direct deposits by bank and account", sorted(expected),
+      sorted(parsed.batches.flatMap((b) => b.entries).map((e) => `${e.routing}:${e.account}:${fixed(e.amount)}:${/^[23]3$/.test(e.code) ? "test" : /^[23]2$/.test(e.code) ? "pay" : e.code}`)), route, lane);
     // The hash a bank adds up again: the first eight digits of every routing number, from the fixture and not the file.
-    if (!a.prenote && !parsed.batches.some((b) => b.entries.some((e) => e.amount === 0n))) this.check("I9", "NACHA entry hash and credit total",
+    this.check("I9", "NACHA entry hash and credit total",
       [String(expected.reduce((n, line) => n + BigInt(line.slice(0, 8)), 0n) % 10_000_000_000n), fixed(expected.reduce((n, line) => n + O.cents(line.split(":")[2]!), 0n))],
       [String(parsed.hash), fixed(parsed.credit)], route, lane);
     if (!a.prenote && !a.voidFile && !a.returned && !a.sent) return;

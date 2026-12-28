@@ -306,15 +306,18 @@ class Simulation {
       this.mark(key, "FAIL");
       throw new ProductFault(`${op.name}: ${String(error)}`);
     }
-    const word = wordOf(first);
     if (second) {
-      if (!this.check("I10", `${op.name}: double response`, [want, want], [word, wordOf(must(second, "second press"))]))
+      if (!this.check("I10", `${op.name}: double response`, [want, want], [wordOf(first), wordOf(second)]))
         this.mark(key, "FAIL");
+      // A real timeout on either contender is a finding; use the successful
+      // contender (if any) for downstream reconciliation, not a refused one.
+      if (!planned(first) && planned(second)) first = second;
       const changeId = (input as { changeId?: string }).changeId;
       if (changeId && planned(first) && !this.check("I10", `${op.name}: double commits one change`, 1,
         await this.w.count`change where id = ${changeId}::uuid`)) this.mark(key, "FAIL");
     }
-    if (mode === "replay" || second) {
+    const word = wordOf(first);
+    if ((mode === "replay" || second) && (want ? word === want : planned(first))) {
       const state = await effects(this.w);
       let again: string;
       try { again = wordOf(await send()); }
@@ -630,18 +633,24 @@ class Simulation {
       } else await this.plan(ats.links["ats.portal_approve"], {
         question: null, approvals: approvals.map((v, i) => ({ ...v, jobId: this.card(sheets[i]!.job).jobId, weekEnding: a.end })),
       }, "approved", a.mode, link);
+      for (const s of sheets) s.approved = true;
     } else {
       // Max press size is 100; large workloads use multiple bounded commits.
       for (let i = 0; i < approvals.length; i += 50) {
-        await this.plan(ao["ats.approve_hours"], { weekEnding: a.end, changeId: this.press(),
-          approvals: approvals.slice(i, i + 50) }, "recorded", a.mode);
+        try {
+          await this.plan(ao["ats.approve_hours"], { weekEnding: a.end, changeId: this.press(),
+            approvals: approvals.slice(i, i + 50) }, "recorded", a.mode);
+          for (const s of sheets.slice(i, i + 50)) s.approved = true;
+        } catch (error) {
+          if (!(error instanceof ProductFault)) throw error;
+          this.check("I6", "approve: unexpected refusal or crash", "expected operation to complete", error.message);
+        }
       }
     }
-    for (const s of sheets) s.approved = true;
     const saved = await this.w.admin<{ id: string; qty: string }[]>`
       select id::text, quantity::text as qty from hours
       where pay_status = 'approved' and id = any(${sheets.map((s) => s.revision)}::uuid[])`;
-    const grouped = Object.fromEntries(sheets.filter((s) => !this.job(s.job).exempt)
+    const grouped = Object.fromEntries(sheets.filter((s) => s.approved && !this.job(s.job).exempt)
       .map((s) => [s.job, O.qty(O.sum([...s.days, s.leave?.hours ?? "0"].map(O.q)))]));
     const savedById = new Map(saved.map(({ id, qty }) => [id, qty]));
     const got = Object.fromEntries(sheets.filter((s) => !this.job(s.job).exempt).flatMap((s) => {

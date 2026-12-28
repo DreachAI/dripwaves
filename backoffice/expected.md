@@ -122,3 +122,8 @@ the fixture SUTA rate from 3.1% to 2.4% on January 1 and checks which rate and p
 mocked provider; this is not a claim about the provider's tax computation.
 The ACH limit case starts with established bank accounts, locks 36 real same-day direct-deposit batches, checks
 that the 37th cannot change the books as ACH, then locks and pays it by paper. It does not contact a bank.
+
+A bulk approval is a sequence of 50-person presses. One timeout does not unapprove the other chunks.
+The oracle carries only the chunks whose press actually succeeded, including the winning contender on a
+double, and checks their work against persisted hours. A loser is still a finding, not a missing paycheck,
+and a refused press with no winning contender is not replayed as though it had committed.

@@ -1,6 +1,7 @@
 /** Books derived from declared work and money movements, never from the product's calculation helpers. */
-export const MOCKS = "Vertex payroll tax: MOCKED (not proven). ADP filings: MOCKED (not proven).";
-export type Invariant = `I${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13}`;
+export const MOCKS = "MOCKED (not proven): Vertex payroll tax, ADP filings, bank settlement, Kanmon funding, email and SMS delivery.";
+/** I14: a caller without the role, or from another workspace, reads nothing and changes nothing. */
+export type Invariant = `I${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14}`;
 export interface Finding {
   invariant: Invariant; check: string; expected: unknown; actual: unknown; step?: number; exact?: string; source?: "operation";
 }
@@ -205,10 +206,57 @@ export function vendorDue(movements: readonly ArMovement[], terms: number) {
   return ar === 0n && cash > 0n && received && writtenOff === 0n ? nextDay(received, terms) : null;
 }
 
+/**
+ * One employer's paid sick leave bank, walked by date: an adjustment, then leave taken, then one hour earned per 30
+ * worked. A week whose leave overdraws the bank or passes the yearly use limit is refused whole, not in part.
+ */
+export function sickBank(
+  days: readonly { date: string; worked: Q; sick: Q }[], adjustments: readonly { date: string; hours: string }[],
+  opening: string, annual: string | null, weekEnds: readonly string[],
+) {
+  const earnedIn = new Map<string, Q>(), usedIn = new Map<string, Q>(), weeks = new Map<string, { paid: boolean; balance: string }>();
+  const limit = annual === null ? null : q(annual);
+  let bank = q(opening), before = "";
+  for (const end of [...weekEnds].sort()) {
+    const inWeek = days.filter(({ date }) => nextDay(end, -6) <= date && date <= end);
+    const changed = adjustments.filter(({ date }) => before < date && date <= end);
+    const dates = [...new Set([...inWeek, ...changed].map(({ date }) => date))].sort();
+    const walk = (payLeave: boolean) => {
+      const earned = new Map(earnedIn), used = new Map(usedIn);
+      let left = bank, short = false;
+      for (const date of dates) {
+        const year = date.slice(0, 4);
+        left = plus(left, sum(changed.filter((c) => c.date === date).map((c) => q(c.hours))));
+        const day = inWeek.filter((d) => d.date === date);
+        const sick = payLeave ? sum(day.map((d) => d.sick)) : zero;
+        left = minus(left, sick);
+        used.set(year, plus(used.get(year) ?? zero, sick));
+        if (sick[0] && (left[0] < 0n || limit && order(used.get(year)!, limit) > 0n)) short = true;
+        const prior = earned.get(year) ?? zero;
+        const total = plus(prior, divided(sum(day.map((d) => d.worked)), q(30)));
+        const credited = limit ? min(total, limit) : total;
+        earned.set(year, credited);
+        left = plus(left, minus(credited, prior));
+      }
+      return { left, short, earned, used };
+    };
+    const asked = walk(true), result = asked.short ? walk(false) : asked;
+    bank = result.left; before = end;
+    for (const [year, value] of result.earned) earnedIn.set(year, value);
+    for (const [year, value] of result.used) usedIn.set(year, value);
+    weeks.set(end, { paid: !asked.short, balance: qty(floored(bank, 6)) });
+  }
+  return weeks;
+}
+function floored([n, d]: Q, places: number): Q {
+  const scale = 10n ** BigInt(places), scaled = n * scale;
+  return fraction((scaled - (((scaled % d) + d) % d)) / d, scale);
+}
+
 export function netPay(
   gross: bigint, mockTaxes: bigint,
   deductions: readonly { installment: bigint; cap?: bigint; taken?: bigint; annualCap?: bigint; takenThisYear?: bigint }[],
-  recovery = 0n,
+  recovery = 0n, givenBack = 0n,
 ) {
   let net = gross - mockTaxes - recovery;
   const held = net < 0n;
@@ -219,7 +267,8 @@ export function netPay(
     net -= takenNow;
     return takenNow;
   });
-  return { net, holds, held };
+  // A deduction taken by mistake comes back untaxed, after this check's own deductions.
+  return { net: net + givenBack, holds, held };
 }
 
 /** For the PA straight-time fixture: recover no more than the decision, debt, or wages above the floor. */
@@ -362,6 +411,10 @@ export function nacha(text: string) {
   return { batches: files, ...total };
 }
 
+/** One recruiter's share of the commission on one amount: amount × rate % × share %, rounded to the cent on its own. */
+export const commission = (basis: bigint, rate: string, share: number) =>
+  rounded(by(by(fraction(basis, 1n), q(rate)), fraction(BigInt(share), 10_000n)), 0);
+
 export function wh347(work: readonly Work[], end: string, earned: bigint, fringe: bigint, deductions: bigint) {
   const days = hourBands(work, end).map(({ date, regular, overtime, double }) =>
     ({ date, straight: qty(regular), overtime: qty(plus(overtime, double)) }));
@@ -394,7 +447,7 @@ const surface = {
       post preview_weeks publish publish_report_page record_claim record_hours record_leave release_hours_billing
       remind_approvers remind_worker remove remove_attendance report_page report_rows resend_booking schedule
       scorecard scorecards screen_answers screen_shortlist screens send_placement_text set_stages share_portal
-      share_scorecard skip_waiting start_call_list start_screener submit submitted_cards tag team_report waiting workspace_report`,
+      share_scorecard start_call_list start_screener submit submitted_cards tag team_report workspace_report`,
     links: `clock clock_language offer offer_letter portal portal_approve portal_approve_all portal_order portal_vendor
       punch rate request_deletion sign_eligibility submittal worker_credential`,
     publics: "apply careers request_clock_code verify_clock_code worker_link",
@@ -421,6 +474,25 @@ const surface = {
     lanes: "ach invoice kanmon tax_ids vertex",
   },
 } as const;
+/** A worker's figures from the previous provider for one tax year (2026 law; income tax is a flat 10% fixture). */
+export function openingFigures(gross: bigint) {
+  const capped = (limit: bigint) => gross < limit ? gross : limit;
+  const share = (wages: bigint, n: bigint, d: bigint) => rounded(fraction(wages * n, d), 0);
+  const social = capped(18_450_000n), unemployment = capped(700_000n), state = capped(1_000_000n);
+  const taxes = [
+    ["federal_income", share(gross, 1n, 10n), gross], ["social_security_employee", share(social, 62n, 1000n), social],
+    ["social_security_employer", share(social, 62n, 1000n), social], ["medicare_employee", share(gross, 145n, 10_000n), gross],
+    ["medicare_employer", share(gross, 145n, 10_000n), gross], ["futa", share(unemployment, 6n, 1000n), unemployment],
+    ["suta_PA", share(state, 31n, 1000n), state],
+  ] as const;
+  const withheld = taxes.filter(([code]) => code === "federal_income" || code.endsWith("_employee")).reduce((n, [, tax]) => n + tax, 0n);
+  return { net: gross - withheld, taxes, social: { wages: social, tax: 2n * share(social, 62n, 1000n) } };
+}
+/** ACA look-back: full time means at least 130 hours for each month measured. */
+export function acaFullTime(days: readonly { date: string; hours: Q }[], from: string, until: string, months: number) {
+  const worked = sum(days.filter((d) => from <= d.date && d.date < until).map((d) => d.hours));
+  return minus(worked, q(130 * months))[0] >= 0n;
+}
 export const routeGroups = ["operations", "links", "publics", "settles", "claudeOperations", "routes", "workerOnly", "lanes"] as const;
 export const capability = (module: string, group: string, name: string) => `${module}/${group}/${name}`;
 export function coverageLedger(live: readonly string[]): Record<string, Coverage> {
@@ -437,6 +509,6 @@ export function coverageLedger(live: readonly string[]): Record<string, Coverage
   const removed = Object.keys(ledger).filter((key) => !live.includes(key));
   if (unknown.length || removed.length) throw new Error(`I13 coverage gap: new=${unknown.join(", ")}; removed=${removed.join(", ")}`);
   ledger["backoffice/lanes/vertex"] = "MOCKED (not proven)";
-  ledger["provider/ADP filings"] = "MOCKED (not proven)";
+  for (const name of ["ADP filings", "bank settlement", "email and SMS delivery"]) ledger[`provider/${name}`] = "MOCKED (not proven)";
   return ledger;
 }

@@ -5,7 +5,7 @@ sim=$(cd "$(dirname "$0")" && pwd)
 source_repo=$HOME/src/drip-v2
 ref=origin/main profile=quick seed=1 workers=16 weeks=4 case_id= custom= self=0
 usage() {
-  echo 'Usage: backoffice/run.sh [--ref origin/main] [--profile quick|quarter|chaos|scale] [--seed N] [--workers N] [--weeks N] [--custom-workload file.json] [--case CASE_ID] [--self-test]'
+  echo 'Usage: backoffice/run.sh [--ref origin/main] [--profile quick|quarter|chaos|scale|guards] [--seed N] [--workers N] [--weeks N] [--custom-workload file.json] [--case CASE_ID[,CASE_ID...]] [--self-test]'
 }
 bad() { echo "HARNESS_ERROR: $*" >&2; exit 2; }
 while (($#)); do
@@ -21,8 +21,8 @@ while (($#)); do
   esac
   shift 2
 done
-[[ $profile =~ ^(quick|quarter|chaos|scale)$ ]] || bad "unknown profile $profile"
-[[ -z $case_id || $case_id =~ ^[a-z0-9-]+$ ]] || bad "invalid case ID"
+[[ $profile =~ ^(quick|quarter|chaos|scale|guards)$ ]] || bad "unknown profile $profile"
+[[ -z $case_id || $case_id =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || bad "invalid case ID"
 [[ $seed =~ ^(0|[1-9][0-9]{0,9})$ && $workers =~ ^[1-9][0-9]{0,3}$ && $weeks =~ ^[1-9][0-9]?$ ]] ||
   bad "seed, workers and weeks must be nonnegative seed / positive sizes"
 ((seed <= 4294967292 && workers <= 3000 && weeks <= 52)) || bad "workload size/seed exceeds limit"
@@ -74,9 +74,8 @@ if [[ -n $(git -C "$sim" status --porcelain -- .) ]]; then waves="$waves-dirty";
 python3 -c '
 import json, pathlib, sys
 
-folder, sha, waves, profile, remote = sys.argv[1:]
+folder, sha, waves, profile, remote, stamp = sys.argv[1:]
 out = pathlib.Path(folder)
-stamp = "Vertex payroll tax: MOCKED (not proven). ADP filings: MOCKED (not proven)."
 plan, complete, results, errors, container, telemetry = [], [], [], [], [], {}
 for line in (out / "run.log").read_text(errors="replace").splitlines():
     prefix, _, text = line.partition(" ")
@@ -209,7 +208,7 @@ print("{}: {} completed; {} findings; {}/{} mutations killed; {}/report.md".form
     verdict, len(results), sum(len(r["findings"]) for r in results),
     sum(m["killed"] for m in mutation), len(mutation), out))
 sys.exit(10 + code)
-' "$out" "$sha" "$waves" "$profile" "$remote" && parsed=0 || parsed=$?
+' "$out" "$sha" "$waves" "$profile" "$remote" "$(sed -n 's/^export const MOCKS = "\(.*\)";$/\1/p' "$sim/oracle.ts")" && parsed=0 || parsed=$?
 case $parsed in
   10) exit 0;; 11) exit 1;; *) exit 2;;
 esac

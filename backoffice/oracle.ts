@@ -33,7 +33,7 @@ export const sum = (values: readonly Q[]): Q => values.reduce(plus, zero);
 const order = (a: Q, b: Q) => a[0] * b[1] - b[0] * a[1];
 const min = (a: Q, b: Q) => order(a, b) < 0n ? a : b;
 const max = (a: Q, b: Q) => order(a, b) > 0n ? a : b;
-const over = (a: Q, b: Q) => max(zero, minus(a, b));
+export const over = (a: Q, b: Q) => max(zero, minus(a, b));
 function rounded(v: Q, places: number): bigint {
   const [n, d] = v;
   const a = abs(n) * 10n ** BigInt(places);
@@ -102,7 +102,7 @@ export function hourBands(work: readonly Work[], weekEnd: string, straight = fal
 export function payroll(
   work: readonly Work[],
   weekEnd: string,
-  opts: { contractor?: boolean; bonus?: string; earnedBonus?: Q; reimburse?: bigint; leave?: bigint; mealCount?: number;
+  opts: { contractor?: boolean; bonus?: string; earnedBonus?: Q; production?: boolean; reimburse?: bigint; leave?: bigint; mealCount?: number;
     fixedWeekPay?: { amount: string; covers: string; exempt?: boolean } } = {},
 ) {
   const bands = hourBands(work, weekEnd, opts.contractor || opts.fixedWeekPay?.exempt);
@@ -121,8 +121,13 @@ export function payroll(
   const regular = sum(bands.map((r) => r.regular));
   const overtime = sum(bands.map((r) => r.overtime));
   const double = sum(bands.map((r) => r.double));
-  const premium = by(rate, plus(by(half, overtime), double));
-  const meal = by(rate, q(opts.mealCount ?? 0));
+  // California spreads a flat sum over non-overtime hours and owes it again in full, so it leaves the blended rate.
+  const flat = earned[0] !== 0n && hours[0] !== 0n && !opts.production && !fixedRate && work.every(({ state }) => state === "CA");
+  const multiples = plus(by(half, overtime), double);
+  const premium = flat ? plus(by(minus(rate, divided(earned, hours)), multiples), caFlatBonusPremium(earned, regular, overtime, double)) :
+    by(rate, multiples);
+  const meal = flat ? ferraPremium({ wages: plus(basis, differential), flat: earned, hours, nonOvertime: regular }, opts.mealCount ?? 0) :
+    by(rate, q(opts.mealCount ?? 0));
   const exact = plus(plus(plus(straight, premium), meal), q(decimal((opts.reimburse ?? 0n) + (opts.leave ?? 0n))));
   // Narrow secondary policy prediction, not a tolerance or a replacement for
   // exact. Exclude day/salary/contractor or mixed daily-rule cases unless their
@@ -137,15 +142,15 @@ export function payroll(
 
 function ceilCent([n, d]: Q): Q { return fraction((n * 100n + d - 1n) / d, 100n); }
 export function ceilingOnly(exact: Q, predicted: bigint | null, actual: bigint) {
-  const delta = actual - cents(exact);
-  return actual === predicted && delta >= 1n && delta <= 12n;
+  // The amount must equal the separately derived prediction to the cent, so no size limit is needed on top.
+  return actual === predicted && actual > cents(exact);
 }
 
 export function invoiceTax(bill: Q, cost: Q, percent: string, basis: "gross" | "pa_service_fee") {
   const taxable = basis === "pa_service_fee" ? max(zero, minus(bill, cost)) : bill;
   return cents(divided(by(taxable, q(percent)), q(100)));
 }
-export interface Billing { subtotal: bigint; tax: bigint; total: bigint; hours: Q; byState: Record<string, bigint> }
+export interface Billing { subtotal: bigint; tax: bigint; total: bigint; hours: Q; byState: Record<string, bigint>; taxable: Q }
 /** One worker's work for one client. Calling separately is what prevents cross-client billing premiums. */
 export function billing(work: readonly Work[], end: string, percent = "0", basis: "gross" | "pa_service_fee" = "gross"): Billing {
   const groups = new Map<string, { state: string; charge: Q; cost: Q }>();
@@ -164,19 +169,47 @@ export function billing(work: readonly Work[], end: string, percent = "0", basis
       groups.set(key, part);
     }
   }
-  let subtotal = 0n, tax = 0n;
+  let subtotal = 0n, taxable = zero;
   const byState: Record<string, bigint> = {};
   for (const row of groups.values()) {
     const line = cents(row.charge);
     subtotal += line;
-    tax += invoiceTax(q(decimal(line)), row.cost, percent, row.state === "PA" ? basis : "gross");
+    const charge = q(decimal(line));
+    taxable = plus(taxable, basis === "pa_service_fee" && row.state === "PA" ? max(zero, minus(charge, row.cost)) : charge);
     byState[row.state] = (byState[row.state] ?? 0n) + line;
   }
-  return { subtotal, tax, total: subtotal + tax, hours: sum(work.map((r) => r.billByDay ? one : q(r.hours))), byState };
+  // Tax is owed on the invoice, so it is rounded once there and not on every line.
+  const tax = invoiceTax(taxable, zero, percent, "gross");
+  return { subtotal, tax, total: subtotal + tax, hours: sum(work.map((r) => r.billByDay ? one : q(r.hours))), byState, taxable };
+}
+/** Several workers on one invoice: their charges add up first, then the tax is rounded once. */
+export function invoiceOf(parts: readonly Billing[], percent = "0"): Billing {
+  const byState: Record<string, bigint> = {};
+  for (const part of parts) for (const [state, amount] of Object.entries(part.byState)) byState[state] = (byState[state] ?? 0n) + amount;
+  const subtotal = parts.reduce((n, p) => n + p.subtotal, 0n), taxable = sum(parts.map((p) => p.taxable));
+  const tax = invoiceTax(taxable, zero, percent, "gross");
+  return { subtotal, tax, total: subtotal + tax, hours: sum(parts.map((p) => p.hours)), byState, taxable };
 }
 
 export function creditTax(concession: bigint, base: bigint, tax: bigint) {
   return base === 0n ? 0n : rounded(fraction(concession * tax, base), 0);
+}
+
+export interface CreditLine { id: string; amount: bigint; tax: bigint; credited: bigint; returned: bigint }
+/** A credit split over the lines still open, each line rounding its own running tax. Pure: the caller keeps `lines` only once the credit is issued. */
+export function creditByLine(lines: readonly CreditLine[], amount: bigint, lineId?: string): { tax: bigint; lines: CreditLine[] } {
+  const open = (l: CreditLine) => l.amount > l.credited && (lineId === undefined || l.id === lineId);
+  const all = lines.filter(open).reduce((n, l) => n + l.amount - l.credited, 0n);
+  let reached = 0n, given = 0n, tax = 0n;
+  const next = lines.map((l) => {
+    if (!open(l)) return l;
+    reached += l.amount - l.credited;
+    const upTo = creditTax(amount, all, reached), credited = l.credited + upTo - given, returned = creditTax(credited, l.amount, l.tax);
+    given = upTo;
+    tax += returned - l.returned;
+    return { ...l, credited, returned };
+  });
+  return { tax, lines: next };
 }
 
 export interface ArMovement {
@@ -343,10 +376,14 @@ export function bankingDay(day: string): boolean {
   return !(wd === 1 && ((month === 1 || month === 2) && nth === 3 || month === 5 && dom >= 25 ||
     month === 9 && nth === 1 || month === 10 && nth === 2));
 }
+export function bankingDaysAfter(day: string, count: number): string {
+  for (let i = 0; i < count; i++) do day = nextDay(day, 1); while (!bankingDay(day));
+  return day;
+}
 export function bankDate(payDay: string, prepared: string, leadDays: number): string {
   let scheduled = payDay, earliest = prepared;
   while (!bankingDay(scheduled)) scheduled = nextDay(scheduled, -1);
-  for (let i = 0; i < leadDays; i++) do earliest = nextDay(earliest, 1); while (!bankingDay(earliest));
+  earliest = bankingDaysAfter(earliest, leadDays);
   return scheduled > earliest ? scheduled : earliest;
 }
 
@@ -361,7 +398,7 @@ export function nacha(text: string) {
   };
   const empty = () => ({ count: 0n, hash: 0n, credit: 0n, debit: 0n });
   const total = empty();
-  const files: { effective: string; entries: AchEntry[] }[] = [];
+  const files: { sec: string; effective: string; entries: AchEntry[] }[] = [];
   const full = (row: string) => /^[\x20-\x7e]{94}$/.test(row);
   exactly(records.every(full) && records.length % 10 === 0, "expected 94-byte ASCII and blocks of 10");
   const head = records[0];
@@ -376,7 +413,7 @@ export function nacha(text: string) {
       batch = empty(); batchHeader = row;
       const raw = row.slice(69, 75);
       exactly(/^\d{6}$/.test(raw), "effective date");
-      files.push({ effective: `20${raw.slice(0, 2)}-${raw.slice(2, 4)}-${raw.slice(4)}`, entries: [] });
+      files.push({ sec: row.slice(50, 53), effective: `20${raw.slice(0, 2)}-${raw.slice(2, 4)}-${raw.slice(4)}`, entries: [] });
     } else if (row[0] === "6" && batch) {
       exactly(!addenda, "missing addenda");
       const code = row.slice(1, 3), routing = row.slice(3, 12);
@@ -410,6 +447,230 @@ export function nacha(text: string) {
   exactly(finished, "missing file control");
   return { batches: files, ...total };
 }
+export interface AchDeposit { sec: string; code: string; routing: string; account: string; amount: bigint }
+/** What a payroll file must say about one account: PPD, 22 for checking or 32 for savings, and 23 or 33 for a $0.00 test (null). */
+export const achDeposit = (type: "checking" | "savings", routing: string, account: string, amount: bigint | null): AchDeposit =>
+  ({ sec: "PPD", code: `${type === "checking" ? 2 : 3}${amount === null ? 3 : 2}`, routing, account, amount: amount ?? 0n });
+/** What a file does say, code and entry class exactly as written. */
+export const achEntries = (file: ReturnType<typeof nacha>): AchDeposit[] =>
+  file.batches.flatMap(({ sec, entries }) => entries.map(({ code, routing, account, amount }) => ({ sec, code, routing, account, amount })));
+export const achLine = (e: AchDeposit) => `${e.sec}:${e.code}:${e.routing}:${e.account}:${decimal(e.amount)}`;
+
+export interface NachaViolation { check: string; line: number; message: string }
+export interface NachaBatch { sec: string; serviceClass: string; effective: string; count: bigint; hash: bigint; debit: bigint; credit: bigint }
+/** 3-7-1 weights over the first eight digits. All zero passes the arithmetic, and is still not a bank. */
+export function routingCheckDigit(eight: string): number {
+  const d = [...eight].map(Number);
+  return (10 - (3 * (d[0]! + d[3]! + d[6]!) + 7 * (d[1]! + d[4]! + d[7]!) + (d[2]! + d[5]!)) % 10) % 10;
+}
+const validRouting = (nine: string) => /^\d{9}$/.test(nine) && !/^0+$/.test(nine) && routingCheckDigit(nine) === Number(nine[8]);
+function calendarDay(yymmdd: string): string | null {
+  if (!/^\d{6}$/.test(yymmdd)) return null;
+  const day = `20${yymmdd.slice(0, 2)}-${yymmdd.slice(2, 4)}-${yymmdd.slice(4)}`;
+  const at = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().startsWith(day) ? day : null;
+}
+/**
+ * Thirty-eight independent file rules. It lists every broken rule and never throws, so one bad byte cannot hide another.
+ * N01 width · N02 printable ASCII · N03 blocks of ten · N04 one file header, first · N05 priority code · N06 094/10/1
+ * N07 destination routing · N08 creation date and time · N09 file ID modifier · N10 record order · N11 service class known
+ * N12 control repeats its header · N13 entry class known · N14 effective date · N15 originator status · N16 batch numbers ascend
+ * N17 transaction code known · N18 routing check digit · N19 amount field · N20 prenote and notice of change are $0
+ * N21 zero-dollar only on CCD or CTX · N22 live entry above $0 · N23 PPD name · N24 account · N25 addenda indicator is 0 or 1
+ * N26 indicator matches the addenda · N27 addenda type and fields, and a COR entry carries its 98 notice · N28 addenda linkage · N29 addenda count · N30 traces ascend
+ * N31 trace starts with the ODFI · N32 no forward and return in one batch · N33 service class against debits and credits
+ * N34 batch count · N35 batch hash · N36 batch dollars · N37 file control · N38 exact nines after file control
+ */
+export function validateNachaFile(text: string) {
+  const violations: NachaViolation[] = [], batches: NachaBatch[] = [];
+  const rows = text.replace(/\r?\n$/, "").split(/\r?\n/);
+  const modulus = 10_000_000_000n, maxEntry = 99_999_999_99n, maxControl = 9_999_999_999_99n;
+  let at = 0;
+  const rule = (n: number, valid: boolean, message: string) => {
+    if (!valid) violations.push({ check: `N${String(n).padStart(2, "0")}`, line: at + 1, message });
+    return valid;
+  };
+  const digits = (v: string) => /^\d+$/.test(v) ? BigInt(v) : null;
+  const nines = "9".repeat(94);
+  type Entry = { code: string; trace: string; announced: boolean; returned: boolean; addenda: string[]; ctx: string; line: number };
+  type Open = NachaBatch & { header: string; lastTrace: string; forward: boolean; returned: boolean; entry?: Entry };
+  let open: Open | undefined, control = -1, lastBatch = -1n;
+  const total = { count: 0n, hash: 0n, debit: 0n, credit: 0n };
+
+  const closeEntry = () => {
+    const entry = open?.entry;
+    if (!open || !entry) return;
+    const here = at, n = entry.addenda.length;
+    at = entry.line;
+    rule(26, entry.announced === n > 0, `indicator ${entry.announced ? 1 : 0} but ${n} addenda`);
+    if (open.sec === "COR") rule(27, entry.returned && n > 0 && entry.addenda.every((row) => row.slice(1, 3) === "98"),
+      `COR entry ${entry.code} without a 98 notice of change`);
+    if (entry.returned) rule(29, n === 1, `a return or notice carries one addendum, found ${n}`);
+    else if (open.sec === "CTX") rule(29, n <= 9999 && digits(entry.ctx) === BigInt(n), `CTX declares ${entry.ctx} addenda, found ${n}`);
+    else rule(29, n <= (open.sec === "TEL" ? 0 : 1), `${open.sec} entry has ${n} addenda`);
+    at = here;
+    open.entry = undefined;
+  };
+  const addendum = (row: string, entry: Entry) => {
+    entry.addenda.push(row);
+    const type = row.slice(1, 3), code = row.slice(3, 6), n = entry.addenda.length;
+    if (!entry.returned) {
+      rule(27, type === "05", `forward entry has addenda type ${type}`);
+      rule(28, digits(row.slice(83, 87)) === BigInt(n) && row.slice(87) === entry.trace.slice(8), "05 sequence or entry sequence");
+      return;
+    }
+    rule(28, row.slice(79) === entry.trace, "return addendum trace differs from its entry");
+    const originalTrace = /^\d{15}$/.test(row.slice(6, 21)), bank = /^\d{8}$/.test(row.slice(27, 35));
+    if (type === "98") {
+      const refused = /^C6[1-9]$/.test(code);
+      rule(27, open!.sec === "COR" && originalTrace && bank && row.slice(35, 64).trim() !== "" &&
+        (refused ? /^C(0[1-9]|1[0-4])$/.test(row.slice(64, 67)) && /^\d{7}$/.test(row.slice(67, 74)) : /^C(0[1-9]|1[0-4])$/.test(code)),
+      `98${refused ? "Refused" : ""} fields for ${code}`);
+    } else if (type === "99") {
+      const dishonored = /^R(6[1789]|70)$/.test(code), contested = /^R7[1-7]$/.test(code);
+      const link = /^\d{15}$/.test(row.slice(38, 53)) && /^\d{3}$/.test(row.slice(53, 56)) && /^\d{2}$/.test(row.slice(56, 58));
+      const deceased = code !== "R14" && code !== "R15" || calendarDay(row.slice(21, 27)) !== null;
+      rule(27, /^R\d{2}$/.test(code) && originalTrace && bank && (dishonored ? link : contested
+        ? link && calendarDay(row.slice(21, 27)) !== null && /^\d{3}$/.test(row.slice(35, 38)) && /^\d{15}$/.test(row.slice(58, 73)) &&
+          /^\d{3}$/.test(row.slice(73, 76)) && /^\d{2}$/.test(row.slice(76, 78)) : deceased),
+      `99${dishonored ? "Dishonored" : contested ? "Contested" : ""} fields for ${code}`);
+    } else rule(27, false, `return entry has addenda type ${type}`);
+  };
+
+  for (; at < rows.length; at++) {
+    const row = rows[at]!, kind = row[0];
+    if (control >= 0) { rule(38, row === nines, "only nines may follow file control"); continue; }
+    rule(1, row.length === 94, `${row.length} characters`);
+    rule(2, /^[\x20-\x7e]*$/.test(row), "not printable ASCII");
+    if (at === 0 || kind === "1") {
+      if (!rule(4, at === 0 && kind === "1", "one file header, on the first line")) if (kind === "1") continue;
+      if (kind === "1") {
+        rule(5, row.slice(1, 3) === "01", `priority ${row.slice(1, 3)}`);
+        rule(6, row.slice(34, 40) === "094101", `record size, blocking and format ${row.slice(34, 40)}`);
+        rule(7, validRouting(row.slice(3, 13).trim()), "immediate destination");
+        const time = row.slice(29, 33);
+        rule(8, calendarDay(row.slice(23, 29)) !== null && (time === "    " || /^([01]\d|2[0-3])[0-5]\d$/.test(time)), "creation date or time");
+        rule(9, /^[A-Z0-9]$/.test(row[33] ?? ""), "file ID modifier");
+        continue;
+      }
+    }
+    if (kind === "5") {
+      closeEntry();
+      rule(10, !open, "batch opened inside a batch");
+      const serviceClass = row.slice(1, 4), sec = row.slice(50, 53), effective = calendarDay(row.slice(69, 75)), number = digits(row.slice(87));
+      rule(11, ["200", "220", "225"].includes(serviceClass), `service class ${serviceClass}`);
+      rule(13, ["PPD", "CCD", "CTX", "WEB", "TEL", "COR"].includes(sec), `entry class ${sec}`);
+      rule(14, effective !== null, "effective entry date");
+      rule(15, /^[012]$/.test(row[78] ?? ""), "originator status");
+      rule(16, number !== null && number > lastBatch, `batch ${row.slice(87)} after ${lastBatch}`);
+      lastBatch = number ?? lastBatch;
+      open = { header: row, sec, serviceClass, effective: effective ?? "", count: 0n, hash: 0n, debit: 0n, credit: 0n,
+        lastTrace: "", forward: false, returned: false };
+    } else if (kind === "6") {
+      closeEntry();
+      if (!rule(10, !!open, "entry outside a batch") || !open) continue;
+      const code = row.slice(1, 3), last = code[1]!, amount = digits(row.slice(29, 39)), trace = row.slice(79);
+      const known = /^([234][1-46-9]|5[1-6])$/.test(code), returned = known && (last === "1" || last === "6");
+      const debit = known && (/[6-9]/.test(last) || code === "55");
+      rule(17, known, `transaction code ${code}`);
+      rule(18, validRouting(row.slice(3, 12)), `routing ${row.slice(3, 12)}`);
+      rule(19, amount !== null && amount <= maxEntry, `amount ${row.slice(29, 39)}`);
+      const prenote = known && (last === "3" || last === "8"), remittance = known && (last === "4" || last === "9");
+      if (prenote || open.sec === "COR") rule(20, amount === 0n, `${code} must be $0.00`);
+      else if (remittance) rule(21, amount === 0n && (open.sec === "CCD" || open.sec === "CTX"), `${code} on ${open.sec}`);
+      else if (known && !returned) rule(22, amount !== null && amount > 0n, `live ${code} must be above $0.00`);
+      if (open.sec === "PPD") rule(23, row.slice(54, 76).trim() !== "", "individual name is blank");
+      rule(24, row.slice(12, 29).trim() !== "", "account number is blank");
+      rule(25, row[78] === "0" || row[78] === "1", `addenda indicator ${row[78]}`);
+      rule(30, /^\d{15}$/.test(trace) && trace > open.lastTrace, `trace ${trace} after ${open.lastTrace || "none"}`);
+      rule(31, trace.slice(0, 8) === open.header.slice(79, 87), `trace ${trace} against ODFI ${open.header.slice(79, 87)}`);
+      open[returned ? "returned" : "forward"] = true;
+      rule(32, !(open.forward && open.returned), "forward and return entries in one batch");
+      open.lastTrace = trace;
+      open.count++;
+      open.hash += digits(row.slice(3, 11)) ?? 0n;
+      open[debit ? "debit" : "credit"] += amount ?? 0n;
+      if (known) rule(33, open.serviceClass === "200" || open.serviceClass === (debit ? "225" : "220"), `${code} in service class ${open.serviceClass}`);
+      open.entry = { code, trace, announced: row[78] === "1", returned, addenda: [], ctx: row.slice(54, 58), line: at };
+    } else if (kind === "7") {
+      if (!rule(10, !!open?.entry, "addendum without an entry") || !open?.entry) continue;
+      open.count++;
+      addendum(row, open.entry);
+    } else if (kind === "8") {
+      closeEntry();
+      if (!rule(10, !!open, "batch control without a batch") || !open) continue;
+      rule(10, open.count > 0n, "empty batch");
+      rule(12, row.slice(1, 4) === open.serviceClass && row.slice(44, 54) === open.header.slice(40, 50) && row.slice(79) === open.header.slice(79),
+        "batch control differs from its header");
+      rule(34, digits(row.slice(4, 10)) === open.count, `count ${row.slice(4, 10)}, counted ${open.count}`);
+      rule(35, digits(row.slice(10, 20)) === open.hash % modulus, `hash ${row.slice(10, 20)}, computed ${open.hash % modulus}`);
+      rule(36, digits(row.slice(20, 32)) === open.debit && digits(row.slice(32, 44)) === open.credit && open.debit <= maxControl && open.credit <= maxControl,
+        `debits ${row.slice(20, 32)} and credits ${row.slice(32, 44)}, added ${open.debit} and ${open.credit}`);
+      total.count += open.count; total.hash += open.hash; total.debit += open.debit; total.credit += open.credit;
+      const { sec, serviceClass, effective, count, hash, debit, credit } = open;
+      batches.push({ sec, serviceClass, effective, count, hash, debit, credit });
+      open = undefined;
+    } else if (kind === "9") {
+      closeEntry();
+      rule(10, !open && batches.length > 0, "file control before the last batch closed");
+      control = at;
+      const blocks = BigInt(Math.ceil((at + 1) / 10));
+      rule(37, digits(row.slice(1, 7)) === BigInt(batches.length) && digits(row.slice(7, 13)) === blocks &&
+        digits(row.slice(13, 21)) === total.count && digits(row.slice(21, 31)) === total.hash % modulus &&
+        digits(row.slice(31, 43)) === total.debit && digits(row.slice(43, 55)) === total.credit &&
+        total.debit <= maxControl && total.credit <= maxControl, "file control counts, hash, dollars or blocks");
+    } else if (at > 0) rule(10, false, `record type ${kind ?? "blank"}`);
+  }
+  at = rows.length - 1;
+  closeEntry();
+  rule(3, rows.length % 10 === 0, `${rows.length} records`);
+  rule(10, control >= 0, "no file control");
+  if (control >= 0) {
+    const pad = (10 - (control + 1) % 10) % 10;
+    rule(38, rows.length - control - 1 === pad, `${rows.length - control - 1} padding rows, expected ${pad}`);
+  }
+  return { violations, batches, ...total };
+}
+
+/** Exact half-up, away from zero: (|n|·2 + d) / (d·2). */
+export function halfUp(n: bigint, d: bigint): bigint {
+  const negative = n < 0n !== d < 0n, absNum = abs(n), absDen = abs(d);
+  const magnitude = (absNum * 2n + absDen) / (absDen * 2n);
+  return negative ? -magnitude : magnitude;
+}
+/** Alvarado (Cal. 2018): a flat sum is spread over non-overtime hours only, then owed again at 1.5x and 2x. */
+export const caFlatBonusPremium = (bonus: Q, nonOvertime: Q, overtime: Q, double: Q): Q => nonOvertime[0] === 0n ? zero :
+  by(divided(bonus, nonOvertime), plus(by(q("1.5"), overtime), by(q(2), double)));
+/** A bonus that grows with production is spread over every hour worked, so only the extra half and whole remain owed. */
+export const caProductionBonusPremium = (bonus: Q, workedMinutes: Q, overtime: Q, double: Q): Q => workedMinutes[0] === 0n ? zero :
+  by(divided(by(bonus, q(60)), workedMinutes), plus(by(half, overtime), double));
+/** Ferra (Cal. 2021): one hour at the blended regular rate, not at the base wage. */
+export const ferraPremium = (e: { wages: Q; production?: Q; flat?: Q; hours: Q; nonOvertime: Q }, owed: number): Q =>
+  e.hours[0] === 0n ? zero : by(q(owed), plus(divided(plus(e.wages, e.production ?? zero), e.hours),
+    e.flat && e.nonOvertime[0] ? divided(e.flat, e.nonOvertime) : zero));
+/** Donohue (Cal. 2021): punches are never rounded. A 29-minute meal, or one that starts at 5:01, owes the premium. */
+export function donohueMealOwed(shiftMinutes: number, meals: readonly { after: number; minutes: number }[]): boolean {
+  const full = meals.filter(({ minutes }) => minutes >= 30).map(({ after }) => after).sort((a, b) => a - b);
+  return shiftMinutes > 300 && !(full[0]! <= 300) || shiftMinutes > 600 && !(full[1]! <= 600);
+}
+/** United Parcel Service (Cal. App. 2011): at most one meal and one rest premium for a workday. */
+export const breakPremiumsOwed = (days: readonly { meals: number; rests: number }[]) =>
+  days.reduce((n, { meals, rests }) => n + (meals > 0 ? 1 : 0) + (rests > 0 ? 1 : 0), 0);
+/** Mendoza (Cal. 2017): the seventh day counts inside one fixed workweek, never across two. */
+export const mendozaSeventhDay = (worked: readonly string[], weekEnd: string) =>
+  Array.from({ length: 7 }, (_, i) => nextDay(weekEnd, i - 6)).every((day) => worked.includes(day));
+/** Hours already paid at a daily premium never count toward forty again. */
+export function withoutPyramiding(days: readonly { hours: Q; overtime: Q; double: Q }[]) {
+  const daily = sum(days.map((d) => d.overtime)), double = sum(days.map((d) => d.double));
+  const straight = minus(minus(sum(days.map((d) => d.hours)), daily), double), weekly = over(straight, q(40));
+  return { regular: minus(straight, weekly), overtime: plus(daily, weekly), double };
+}
+/** Davis-Bacon with CWHSSA: overtime is 1.5x the higher base; cash in lieu of fringe stays at 1x on every hour. */
+export function davisBacon(w: { prevailing: Q; actual: Q; cashFringe: Q; regular: Q; overtime: Q }) {
+  const base = max(w.prevailing, w.actual);
+  const overtime = by(w.overtime, plus(by(q("1.5"), base), w.cashFringe));
+  return { base, overtime, total: plus(by(w.regular, plus(base, w.cashFringe)), overtime) };
+}
 
 /** One recruiter's share of the commission on one amount: amount × rate % × share %, rounded to the cent on its own. */
 export const commission = (basis: bigint, rate: string, share: number) =>
@@ -439,7 +700,7 @@ const surface = {
     operations: `aca_people add add_paper add_write_up advert_draft apply_call_stage approve_hours ask_interview_time
       backdoor_hires book_and_reply build_call_list call_list cards client_replies client_report close_board columns
       company_matches copy_recipients cv delete_note draft_advert draft_call_submittal draft_follow_up draft_hotlist
-      draft_hours_question draft_recipients draft_runner_up edit_card edit_job edit_jobs edit_recruiter_search
+      draft_hours_question draft_recipients draft_runner_up edit_card edit_job edit_jobs edit_pay edit_recruiter_search
       edit_step_words eeo_report end_client_jobs end_client_leads end_placement erase_person export_i9 fill find
       find_intent home_report hours idle_clients import_hours injury_claims job_from_call jobs mark_attendance
       mark_leads mark_submitted match match_run matches merge move new_hire newest offer_draft offer_shift

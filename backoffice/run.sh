@@ -5,7 +5,7 @@ sim=$(cd "$(dirname "$0")" && pwd)
 source_repo=$HOME/src/drip-v2
 ref=origin/main profile=quick seed=1 workers=16 weeks=4 case_id= custom= self=0
 usage() {
-  echo 'Usage: backoffice/run.sh [--ref origin/main] [--profile quick|quarter|chaos|scale|guards] [--seed N] [--workers N] [--weeks N] [--custom-workload file.json] [--case CASE_ID[,CASE_ID...]] [--self-test]'
+  echo 'Usage: backoffice/run.sh [--ref origin/main] [--profile quick|quarter|chaos|scale|guards|attacks|danger-room] [--seed N] [--workers N] [--weeks N] [--custom-workload file.json] [--case CASE_ID[,CASE_ID...]] [--self-test]'
 }
 bad() { echo "HARNESS_ERROR: $*" >&2; exit 2; }
 while (($#)); do
@@ -21,7 +21,7 @@ while (($#)); do
   esac
   shift 2
 done
-[[ $profile =~ ^(quick|quarter|chaos|scale|guards)$ ]] || bad "unknown profile $profile"
+[[ $profile =~ ^(quick|quarter|chaos|scale|guards|attacks|danger-room)$ ]] || bad "unknown profile $profile"
 [[ -z $case_id || $case_id =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || bad "invalid case ID"
 [[ $seed =~ ^(0|[1-9][0-9]{0,9})$ && $workers =~ ^[1-9][0-9]{0,3}$ && $weeks =~ ^[1-9][0-9]?$ ]] ||
   bad "seed, workers and weeks must be nonnegative seed / positive sizes"
@@ -36,6 +36,9 @@ fi
 # Strict lexical guard: the reserved tokens are forbidden even in comments or strings.
 [[ -s $sim/oracle.ts ]] || bad "oracle.ts not found"
 if grep -Eq '\b(import|require)\b' "$sim/oracle.ts"; then bad "oracle.ts must be dependency-free"; fi
+
+# The oracle and the swarm's random numbers are checked against fixed answers before anything is asked of the product.
+tested=$(cd "$sim" && node --test oracle.test.ts swarm.test.ts 2>&1) || { printf '%s\n' "$tested" >&2; bad "oracle or generator self-check failed"; }
 
 out=$(mktemp -d /tmp/opencode/backoffice.XXXXXX) || bad "cannot make artifact directory"
 tree=$out/tree
@@ -74,9 +77,9 @@ if [[ -n $(git -C "$sim" status --porcelain -- .) ]]; then waves="$waves-dirty";
 python3 -c '
 import json, pathlib, sys
 
-folder, sha, waves, profile, remote, stamp = sys.argv[1:]
+folder, sha, waves, profile, remote, stamp, cases = sys.argv[1:]
 out = pathlib.Path(folder)
-plan, complete, results, errors, container, telemetry = [], [], [], [], [], {}
+plan, complete, results, errors, container, crashes, telemetry = [], [], [], [], [], [], {}
 for line in (out / "run.log").read_text(errors="replace").splitlines():
     prefix, _, text = line.partition(" ")
     try:
@@ -88,6 +91,8 @@ for line in (out / "run.log").read_text(errors="replace").splitlines():
             complete.append(text)
         elif prefix == "SIM_CONTAINER":
             container.append(text)
+        elif prefix == "SIM_POSTGRES_CRASH":
+            crashes.append(text)
         elif prefix == "SIM_JOB_ERROR":
             errors.append(f"Shard process failed: {text}")
         elif line.startswith("{"):
@@ -115,6 +120,7 @@ def save(path, value):
     (out / path).write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 fail, coverage, workloads, mutation = False, {}, [], []
+always, checked, broken, sometimes = {}, {}, {}, {}
 priority = ["NOT_RUN", "NOT_IMPLEMENTED", "MOCKED (not proven)", "EXERCISED_ONLY", "EXPECTED_REFUSAL", "PROVEN", "FAIL"]
 lines = ["# Back-office simulation", "", f"**{stamp}**", "", f"drip-v2 `{sha}` · dripwaves `{waves}` · {profile}", ""]
 for r in results:
@@ -150,11 +156,25 @@ for r in results:
         lines.append(f"- {inv} {key}{at}: expected `{expected}`{exact}, actual `{actual}`")
     ceiling = r.get("ceiling_only", [])
     if ceiling:
-        lines.append(f"- Ceiling-only observations: {len(ceiling)} (exact fractions; +1 to +12 cents; no underpayment).")
+        lines.append(f"- Ceiling-only observations: {len(ceiling)} (each equals the separate round-up prediction; no underpayment).")
+    for p in r.get("policies", []):
+        lines.append("- Policy observation, {} (act {}): by line `{}` (expected), by invoice `{}`, difference `{}`.".format(p["check"], p["step"] + 1, p["byLine"], p["byInvoice"], p["differenceUsd"]))
     if r.get("blocked"):
         lines.append("- Dependent acts blocked: {}. See report.json.".format(len(r["blocked"])))
     if r.get("candidateError"):
         lines.append("- Reducer candidate error: " + r["candidateError"])
+    if r.get("always"):
+        always = r["always"]
+        for key, n in r["checked"].items():
+            checked[key] = checked.get(key, 0) + n
+        for f in findings:
+            broken[f["invariant"]] = broken.get(f["invariant"], 0) + 1
+        for key, n in r["sometimes"].items():
+            sometimes.setdefault(key, {})[name] = n
+    for i, small in enumerate(r.get("branchMinima", []), 1):
+        path = f"out/{name}-branch-{i}.min.json"
+        save(path, {**r["workload"], "acts": r["workload"]["acts"][:small["after"]] + [{"kind": "branch", "branches": [small["acts"]]}]})
+        lines.append("- Branch replay: `{}` ({}; {} acts after the checkpoint, {} fresh copies tried).".format(path, small["check"], len(small["acts"]), small["tries"]))
     if not plant:
         for key, value in r["coverage"].items():
             if priority.index(value) > priority.index(coverage.get(key, "NOT_RUN")) or key not in coverage:
@@ -167,10 +187,11 @@ for r in results:
         for i, trial in enumerate(r.get("minima", []), 1):
             minimum = trial["workload"]
             if minimum is None:
-                lines.append("- {}: no reduced repro verified ({} new trials; original `{}`).".format(
-                    trial["group"], trial["attempts"], f"out/{name}.json"))
+                # Trials left over and nothing smaller found: leaving out any one press loses the failure.
+                verdict = "trials ran out before a smaller repro was found" if trial["exhausted"] else "already minimal"
+                lines.append("- {}: {} ({} new trials; replay `{}`).".format(trial["group"], verdict, trial["attempts"], f"out/{name}.json"))
                 continue
-            path = "out/{}{}.min.json".format(minimum["seed"], f"-{i}" if made_primary else "")
+            path = "out/{}{}.min.json".format(minimum["seed"] if name.startswith("seed-") else name, f"-{i}" if made_primary else "")
             made_primary = True
             save(path, minimum)
             lines.append("- Replay: `{}` ({}; {} acts, {} new trials{}).".format(
@@ -185,10 +206,26 @@ for r in results:
         lines.append("- Comparisons: " + ", ".join(f"{k} ×{v}" for k, v in sorted(r["checked"].items(), key=lambda item: int(item[0][1:]))))
     lines.append("")
 
+if always:
+    lines += ["## ALWAYS", "", "| Invariant | Comparisons | Failed |", "|---|---:|---:|",
+              *["| {} {} | {} | {} |".format(k, always[k], checked.get(k, 0), broken.get(k, 0)) for k in sorted(always, key=lambda k: int(k[1:]))], ""]
+    # A replay or one picked seed need not reach everything. A campaign must.
+    floor = profile == "danger-room" and not cases
+    must = next((r["mandatory"] for r in results if r.get("mandatory")), [])
+    lines += ["## SOMETIMES", "", "| Situation | Hits | Seeds that reached it |", "|---|---:|---:|"]
+    for key, hits in sometimes.items():
+        total = sum(hits.values())
+        lines.append("| {} | {} | {}/{} |".format(key, total, sum(1 for n in hits.values() if n), len(hits)))
+        if floor and total == 0 and key in must:
+            fail = True
+            lines.append(f"| **{key} was never reached: the campaign fails** | 0 | |")
+    lines.append("")
 code = 2 if errors else 1 if fail else 0
 verdict = ("PASS", "FAIL", "HARNESS_ERROR")[code]
 if errors:
     lines += ["## Harness errors", "", *[f"- {e}" for e in errors], ""]
+if crashes:
+    lines += ["## PostgreSQL process crashes, run again once", "", *[f"- {c}" for c in crashes], ""]
 lines += ["## Container resources", "", *[f"- `{m}`" for m in container], ""]
 over = [(name, m) for name, m in sorted(telemetry.items()) if m["over"]]
 if over:
@@ -200,6 +237,7 @@ lines += ["## Capability coverage", "", "A PROVEN row covers the independently r
           *[f"| {key} | {value} |" for key, value in sorted(coverage.items())], ""]
 lines.insert(4, f"**{verdict}**")
 save("report.json", dict(stamp=stamp, verdict=verdict, dripV2=sha, dripwaves=waves, profile=profile,
+                          sometimes=sometimes,
                           errors=errors, coverage=coverage, mutation=mutation, results=results, container=container, telemetry=telemetry))
 save("workload.json", workloads[0] if len(workloads) == 1 else workloads)
 (out / "report.md").write_text("\n".join(lines))
@@ -208,7 +246,7 @@ print("{}: {} completed; {} findings; {}/{} mutations killed; {}/report.md".form
     verdict, len(results), sum(len(r["findings"]) for r in results),
     sum(m["killed"] for m in mutation), len(mutation), out))
 sys.exit(10 + code)
-' "$out" "$sha" "$waves" "$profile" "$remote" "$(sed -n 's/^export const MOCKS = "\(.*\)";$/\1/p' "$sim/oracle.ts")" && parsed=0 || parsed=$?
+' "$out" "$sha" "$waves" "$profile" "$remote" "$(sed -n 's/^export const MOCKS = "\(.*\)";$/\1/p' "$sim/oracle.ts")" "${case_id:-${custom:+custom}}" && parsed=0 || parsed=$?
 case $parsed in
   10) exit 0;; 11) exit 1;; *) exit 2;;
 esac

@@ -192,3 +192,69 @@ and a refused press with no winning contender is not replayed as though it had c
 
 See the [AWS campaign report](evidence/slices-5-6.md) for the measured scale limits and the
 [reproduced redate defect](evidence/redate-recovery.seed-1.min.json).
+
+## Attacks: what real offices do to break the books
+
+`./backoffice/run.sh --profile attacks`. Every number below comes from arithmetic on the fixture, not from the product.
+Rows 1 to 22 follow the brief. Rows 23 to 26 were added after the swarm or the first run showed the problem, so for those
+the setup is new but the rule is not.
+
+| Attack | Hand-worked results (USD unless noted) | Basis |
+|---|---|---|
+| 01 correct-paid | 1,200.00 is billed and paid. Correcting its details is refused, with no row changed. The payment is undone: 1,200.00 is open again. Correcting then works. The week becomes 32 h: **960.00**. | Arithmetic |
+| 02 correct-credited | 1,200.00 less a 150.00 credit: **1,050.00** open. Correcting is refused and nothing goes below zero. | Arithmetic |
+| 03 writeoff-reads | 1,200.00 less 1,150.00 paid: 50.00 open. After the write-off the saved invoice, list, aging, portal, overdue alert and payment sheet all say **0.00** and a 50.00 payment is refused. Cash is 1,150.00, not 1,200.00. | Arithmetic |
+| 04 writeoff-race | 100.00 is open, then 50.00 is paid. Writing off the 100.00 seen earlier is refused. When a payment and a write-off of the last 50.00 race, **one** of them is saved. | A dollar settles once |
+| 05 frozen-tax | 1,200.00 plus 6% is 1,272.00. The client's rate becomes 8% and the firm changes its tax number and address. A 100.00 credit still returns 6.00 and a 50.00 credit 3.00: 1,272 − 106 − 53 = **1,113.00** open. | An issued invoice's money is a record |
+| 06 every-surface | Five invoices of 45 h at 31.15: 40 × 31.15 + 5 × 46.725 = 1,246.00 + 233.63 = **1,479.63** (the half cent goes up). Three clients add 7.25%: 107.27, so **1,586.90**. Every screen, the PDF and the ledger agree, and paging through five invoices saved at the same moment shows each once. | Arithmetic |
+| 07 credit-cap | 100.00 less 95.00. Then 10.00 and 5.01 are refused and 5.00 is saved: **0.00** open; 0.01 more is refused. Looking at a preview uses up nothing. | Arithmetic |
+| 08 credit-injection | A credit naming another invoice's line, 0.00 or a negative amount is refused. Both invoices stay at **100.00**. | Arithmetic |
+| 09 revised-after-credit | 1,272.00 less 159.00. The week falls from 40 h to 4 h, 120.00 plus 7.20. Net billed ends at **127.20**: the 150.00 credit is not taken off twice. | A credit is for the week it was given on |
+| 10 credit-rounding | 10.00 plus 2% is 10.20. A 5.25 credit returns 10.5 cents, so 0.11. The last 4.75 returns **0.09**, not 0.10. Total returned 0.20. | Round the running total, not each part |
+| 11 refund-room | Nothing paid: a refund is refused. A 50.00 deposit against 100.00 owed: still refused. After 100.00 more is paid, 50.00 can go back, 50.01 cannot, and after it 0.01 cannot. Previews change no row. | max(0, unused cash − owed) |
+| 12 float-trap | 8.45 + 90.72 + 72.57 = 171.74. A 150.00 check pays 8.45, 90.72 and 50.83. **21.74** is left on the third. | Exact cents |
+| 13 payment-replay | 60.00 + 40.00 paid by one press. The same press again changes nothing, the same press with other amounts is refused, and one invoice named twice is refused. | One press, one payment |
+| 14 undo-one-of-two | 10.00 paid by 4.00 and 6.00: Paid. Undo the 4.00: **4.00** open, Open on every screen. Pay it again: Paid. | Arithmetic |
+| 15 credit-in-flight | 50.00 of unused cash and 100.00 owed: 50.00 can be applied, 0.00 refunded. Two presses that race for the same 50.00 use it **once**: 50.00 is open. | A dollar is used once |
+| 16 split-return | 800.00 less 42.50 is 757.50: 227.25 to one account and 530.25 to the other, 30% and 70%. The bank sends it back. Voiding while the money is out is refused. One paper check pays **757.50**. | Fixture bank return |
+| 17 void-parity | A voided 800.00 check: the register, the ledger, taxes owed and the stub all say **0.00**. Voided in the next quarter, the four must still tell one story about the old quarter. | Four reports, one check |
+| 18 void-give-back | 30.00 of a 100.00 deduction was given back. Voiding that check is refused until the give-back is cancelled; after that it voids and pays again at **657.50**. | Returned money must have a check behind it |
+| 19 opening-twice | The same opening file twice counts **once**. A correction replaces the old amounts, and an earlier stub never shows wages paid after it. | Arithmetic |
+| 20 wage-base | 45 h at 20.00 and a 90.00 bonus: regular rate 990 ÷ 45 = 22.00; 900 + 90 + 5 × 11.00 = **1,045.00** taxable. 65.00 of expenses is paid but is not wages. Employer tax is not in gross or net. | 29 CFR 778.209, 778.217 |
+| 20 ca-flat-bonus | 42 h at 40.00 with 80.00 flat. 40 regular hours: the bonus is 2.00 an hour and overtime owes it 1.5 times. 1,600 + 2 × 60 + 80 + 2 × 3.00 = **1,806.00**. | Alvarado v. Dart (Cal. 2018) |
+| 20 ca-production-bonus | The same week with 84.00 that grew with output: 84 ÷ 42 = 2.00, and overtime owes half of it more. 1,600 + 120 + 84 + 2 × 1.00 = **1,806.00**. | DLSE Manual 49.2.4 |
+| 21 zero-baseline | 40 h paid, 800.00. The week becomes 0 h and the worker pays 800.00 back. It becomes 20 h: **400.00** is owed, counted from 0 h, not from 40 h. | Arithmetic |
+| 21 redate-year | A check moves from Dec 31 to Jan 4: 800.00 leaves 2026 and is in **2027**. | Wages count in the year paid |
+| 22 preview-parity, one-claim, employer-books | What a preview shows is what the press saves, to the cent. Two identical presses at once save one row. Cedar and Birch each have a ledger that balances alone. | One press, one result |
+| 23 same-day-overtime | Eight clients buy the same week: 39 h at 35.00 and 8 h at 52.00 on two jobs of one worker, both worked on the last day. Nothing says which came last, so any one order is fine, but all eight must be billed **the same**. | Same work, same price |
+| 24 credit-tax-cents | 40 h and 42 h at 50.00 plus 6%: lines of 2,000.00, 2,000.00 and 150.00. A 50.00 credit is split in proportion, about 24.10, 24.10 and 1.80. Each part's tax is rounded: 1.45 + 1.45 + 0.11 = **3.01**, so the memo is **53.01**. Rounded once for the invoice it would be 3.00; that cent is listed as a policy observation. | drip-v2's rule: credit tax is rounded for each line |
+| 25 correction-stays-put | Two unpaid invoices of 1,000.00. The second week falls from 40 h to 16 h, 600.00 less. The first invoice still has **1,000.00** open, the client owes 1,400.00, and a 1,000.00 payment of the first invoice is accepted. | A correction belongs to the week it corrects |
+| 26 moved-week-hours | 45 h in a week with a move from PA to OH on Thursday: 40 h regular and **5 h** overtime, 950.00. | 29 CFR 778.110 |
+
+## Danger room
+
+`./backoffice/run.sh --profile danger-room`: six seeds of 13 weeks, one of 26 and one of 52. The seed picks every press.
+There is no table of totals, because no one can work a random year by hand. `oracle.ts` keeps its own books, press by press,
+and everything must match them. Each seed switches a different set of presses off. In the middle of the run the firm's
+database is frozen and three copies live on from that moment. At the end every fault stops, open work is finished, a night passes, and nothing may be left.
+
+- **ALWAYS** lists what must hold after every press. **SOMETIMES** lists what the campaign must have done at least once. A mandatory line with 0 hits fails the campaign.
+- The crew does not pay, credit or write off single invoices of a client whose bill was corrected downwards until that account is settled. Attack 25 records why.
+- The last look goes through every week of every client, however old, in the main run and in each copy.
+
+## Rules the books follow
+
+Changed or first written down on 2026-12-28, while building the attacks and the danger room. Each was a choice, so each is listed.
+
+- **Sales tax is rounded once for each invoice.** Until now `oracle.ts` rounded every line. The [Streamlined Sales Tax Agreement, section 324](https://www.streamlinedsalestax.org/) lets a seller round by line or by invoice, and drip-v2 rounds by invoice. This is a changed assumption of the oracle. No total worked by hand in this file changed.
+- **Overtime rates may be rounded up to a whole cent.** The exact amount stays the expected one. A higher amount passes only when it equals, to the cent, a separate prediction that rounds each overtime rate up, and it is listed as `ceiling_only`. The old upper limit of 12 cents is gone, because a week with 16 overtime hours can add 16; the exact prediction is what decides.
+- **A paycheck deduction is taken once a week.** A second check for the same week takes only what the first one did not.
+- **A stub keeps the opening balance it was locked with.** A later correction shows on later stubs.
+- **An account the bank sent money back from is not used again.** It needs a new tested account or a paper check.
+- **A new account waits three banking days after its $0.00 test.** That is Nacha's wait, and a bank holiday does not count. Until then the worker is paid on paper.
+- **A returned deposit is sent again only inside its own quarter.** After that drip-v2 offers a paper check instead. This is its own rule, and the crew follows it.
+- **An overpayment cannot be settled while an installment waits for its pay date.** The office waits for that day, then settles the rest. So the last look comes the next day, or on the pay date of the last such check if that is later.
+- **Credit tax is rounded by line.** That is drip-v2's own rule, so each line's rounded running total is the one expected amount, worked out before the credit is sent. A memo that is even a cent off is a finding. Where rounding once for the invoice would give another amount, both are listed as a policy observation.
+- **An agreed recovery stays inside its quarter.** A check that takes money back cannot move to another quarter. If it is handed over after its quarter, the office has to confirm that. Money counts as recovered once that check is paid and its pay date has come.
+- **A voided check stays in the pay register on its pay date, and is taken back on the day of the void.** The ledger already worked that way. drip-v2 did not until [#12713](https://github.com/DripYCx26/drip-v2/pull/12713) on 2026-12-28; attack 17 found the gap the same morning.
+- **Taking an overpayment out of later pay needs the worker's written consent.** The fixture gives it. The law behind it is drip-v2's own reading and is not checked here.

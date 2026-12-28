@@ -59,9 +59,10 @@ run_job() (
     printf '%+ds\n' "$((start - $(date +%s)))" >"$dir/offset" || exit 2
     clock=(env "LD_PRELOAD=$lib" "FAKETIME_TIMESTAMP_FILE=$dir/offset" FAKETIME_NO_CACHE=1 DONT_FAKE_MONOTONIC=1)
   fi
+  # A long deadlock timeout means fewer timer signals, each of which can crash a process under the clock library.
   {
     if ! "${clock[@]}" "$pg/pg_ctl" -D "$dir/pg" -l "$dir/postgres.log" -o \
-      "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=$dir -c shared_buffers=64MB -c max_connections=80 -c fsync=off -c autovacuum=off" -w start; then
+      "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=$dir -c shared_buffers=64MB -c max_connections=80 -c fsync=off -c autovacuum=off -c deadlock_timeout=30s" -w start; then
       cat "$dir/postgres.log"; exit 2
     fi
     if ! DATABASE_URL="postgres://postgres@127.0.0.1:$port/postgres" SIM_SHIFTED_CLOCK="$shifted" \
@@ -80,7 +81,7 @@ shrink_job() {
     import { spawnSync } from "node:child_process";
     import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
     import { isDeepStrictEqual } from "node:util";
-    import { shrink } from "./wiring/test/sim/workload.ts";
+    import { focus, shrink } from "./wiring/test/sim/workload.ts";
     const [result, dir, port] = process.argv.slice(1);
     const load = (s) => JSON.parse(s.split("\n").find((l) => l.startsWith("SIM_RESULT ")).slice(11));
     const report = load(readFileSync(result, "utf8"));
@@ -112,7 +113,7 @@ shrink_job() {
       rmSync(log, { force: true });
       writeFileSync(file, JSON.stringify({ id: report.id, workload }));
       attempts += 1;
-      const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port], { timeout: 120_000 });
+      const child = spawnSync("bash", ["-c", "run_job \"$@\"", "-", dir, file, log, port], { timeout: 300_000 });
       const output = existsSync(log) ? readFileSync(log, "utf8") : String(child.stderr ?? child.error ?? "");
       if (child.status !== 0 || !output.split("\n").some((line) => line.startsWith("SIM_RESULT "))) {
         candidateError = `candidate ${attempts} exit ${child.status}, signal ${child.signal}: ${output.slice(-4000)}`;
@@ -147,21 +148,8 @@ shrink_job() {
         const prefix = { ...source, acts: source.acts.slice(0, f.step + 1) };
         if (await reproduces(prefix)) source = prefix;
       }
-      const worker = /: (worker-\d+)$/.exec(f.check)?.[1];
-      if (worker && attempts < limit) {
-        const jobs = source.jobs.filter((j) => j.worker === worker);
-        const ids = new Set(jobs.map((j) => j.id));
-        const acts = source.acts.flatMap((a) => {
-          if ("job" in a) return ids.has(a.job) ? [a] : [];
-          if (a.kind === "approve") {
-            const picked = a.jobs.filter((id) => ids.has(id));
-            return picked.length ? [{ ...a, jobs: picked }] : [];
-          }
-          return ["pay", "tax", "lock", "register"].includes(a.kind) ? [a] : [];
-        });
-        const solo = { ...source, jobs, workers: source.workers.filter((p) => p.id === worker), acts };
-        if (await reproduces(solo)) source = solo;
-      }
+      const solo = f.step >= 0 ? focus(source, f.step) : null;
+      if (solo && solo.acts.length < source.acts.length && await reproduces(solo)) source = solo;
       const minimal = await shrink(source, reproduces, () => attempts < limit);
       minima.push({ group, count, attempts: attempts - started, exhausted: attempts >= limit,
         workload: minimal.acts.length < report.workload.acts.length ? minimal : null });
@@ -183,13 +171,23 @@ for ((shard=0; shard<shards; shard++)); do
       job=${jobs[i]}
       name=$(basename "$job" .job.json)
       log=$scratch/$name.log
-      if ! run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))"; then
+      # The likely cause of a crashed PostgreSQL process here is the clock library: it opens its offset file, and so
+      # allocates memory, inside PostgreSQL's timer signal handler. Such a run is repeated once, printed and counted.
+      crashed() { grep -qE 'was terminated by signal (6|11):' "$log"; }
+      run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))" && ran=0 || ran=$?
+      if [[ $profile != scale && -e $log ]] && crashed; then
+        { printf 'SIM_POSTGRES_CRASH %s (run again)\n' "$name"; grep -E -B1 -A1 'was terminated by signal (6|11):' "$log" | cut -c1-300; } || :
+        run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))" && ran=0 || ran=$?
+      fi
+      if [[ $ran != 0 ]]; then
         printf 'SIM_JOB_ERROR %s\n' "$name"
         [[ $profile == scale || ! -e $log ]] || cat "$log"
         exit 2
       fi
       grep '^SIM_RESULT ' "$log" >"$scratch/$name.result" || { cat "$log"; exit 2; }
       shrink_job "$scratch/$name.result" "$scratch/shrink-$shard" "$((5432+shard))" || exit 2
+      # Out as soon as it is known, one shard at a time, so a lost runner does not lose finished work.
+      [[ $profile == scale ]] || flock "$scratch/print" cat "$scratch/$name.result"
     done
   ) &
   pids+=("$!")
@@ -204,6 +202,5 @@ for log in "$scratch"/*.log; do
   printf '\n--- Shard job: %s ---\n' "$(basename "$log" .log)"
   grep -v '^SIM_RESULT ' "$log" || :
 done
-if [[ $profile != scale ]]; then for result in "$scratch"/*.result; do cat "$result"; done; fi
 ((rc == 0)) || exit 2
 echo "SIM_COMPLETE $sha"

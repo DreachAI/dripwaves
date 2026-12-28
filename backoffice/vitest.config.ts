@@ -93,6 +93,24 @@ const plants: Record<string, readonly [file: string, from: string, to: string]> 
   ],
   prenote_wait_skip: ["backoffice/contract/ach.ts", "if (!prenoteDays || (qualifyingDate !== null", "if (reserved.has(key) || (qualifyingDate !== null"],
   role_guard_drop: ["base/caller.ts", "if (adminInPerson(caller)) return null;", "if (inPerson(caller)) return null;"],
+  nacha_entry_hash: ["backoffice/reportingAch.ts", "achNum(hash % 10_000_000_000, 10)", "achNum((hash + 1) % 10_000_000_000, 10)"],
+  credit_preview_drift: [
+    "backoffice/ops/invoices.ts",
+    "amountUsd: signedAmount(source.principal),",
+    "amountUsd: signedAmount(source.principal + 1_000_000n),",
+  ],
+  credit_cap_bypass: ["backoffice/invoicePart.ts", "if (asked > most)", "if (asked > most && asked > 1_000_000_000_000n)"],
+  writeoff_aging_leak: [
+    "backoffice/store/openInvoice.ts",
+    "where p.workspace_id = ${db.workspaceId}::uuid and p.invoice_id = a.id\n",
+    "where p.workspace_id = ${db.workspaceId}::uuid and p.invoice_id = a.id and p.kind <> 'credit_memo'\n",
+  ],
+  gl_employer_bleed: [
+    "backoffice/store/payrollAccounting.ts",
+    "select run_id, employer_id, max(employer_name) as employer_name, week_ending, recorded_at,",
+    "select run_id, employer_id, max(max(employer_name)) over () as employer_name, week_ending, recorded_at,",
+  ],
+  repaid_hours_baseline: ["backoffice/payQuote.ts", "const net = difference - balance.outside;", "const net = difference;"],
   year_rollover: [
     "backoffice/store/paycheckHistory.ts",
     "and k.pay_date >= ${span.from}::date and k.pay_date < ${span.until}::date",
@@ -141,7 +159,7 @@ export default defineConfig({
     fsModuleCache: false,
     pool: "forks",
     maxWorkers: 1,
-    testTimeout: 600_000,
+    testTimeout: 2_700_000,
     hookTimeout: 30_000,
   },
 });

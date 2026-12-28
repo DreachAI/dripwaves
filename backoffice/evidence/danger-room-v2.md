@@ -3,25 +3,25 @@
 **MOCKED (not proven): Vertex payroll tax, ADP filings, bank settlement, Kanmon funding, email and SMS delivery.** Every tax cent here is a fixture. A bank file is checked for its format; no bank has seen one.
 
 - drip-v2: `610ee4d81e72c54c2a1a47c8da62a37bc7f482e5`, `origin/main` when the final runs were pinned. drip-v2 was only read; planted bugs exist in memory alone.
-- Simulator: every run below used one local build, stamped `ffdcfb71039733dffcdfcddf0f78d14602307f4a` in its artifacts. It was then squashed with this report into the commit you are reading. The code is the same.
+- Simulator: every run below used one local build, stamped `b708e96998d3eafa0d4ca6294f7e343ad33c5378` in its artifacts. It was then squashed with this report into the commit you are reading. The code is the same.
 - AWS Testbox, PostgreSQL 18, four shards.
 - drip-v2 `origin/main` is now `97bcf96`. An outside review of the first version of this report confirmed four of its six findings there on its own. This campaign was **not** run again on it: it adds paycheck holds and paper-check printing, which the simulator has no cases for yet.
 
-**Result: 28 of 28 planted bugs caught, quick and guards green, four real bugs in drip-v2 and two product-policy observations.** `attacks` says FAIL because of the four bugs and the first observation, and it should. `danger-room` says FAIL only because of finding 4.
+**Result: 28 of 28 planted bugs caught, quick and guards green, four real bugs in drip-v2 and two product-policy observations.** `attacks` says FAIL because of the four bugs, and it should. Neither observation makes a run fail. `danger-room` says FAIL only because of finding 4.
 
 ## Runs
 
 | Run | drip-v2 | Verdict | Jobs | Findings | Reruns after a PostgreSQL crash | Artifacts |
 |---|---|---|---:|---:|---:|---|
-| `self-test` | `610ee4d81e` | PASS | 51 | 0 | 0 | `/tmp/opencode/backoffice.0i2Z67` |
-| `quick` | `610ee4d81e` | PASS | 59 | 0 | 0 | `/tmp/opencode/backoffice.djpRXj` |
-| `guards` | `610ee4d81e` | PASS | 7 | 0 | 0 | `/tmp/opencode/backoffice.CVjuI4` |
-| `attacks` | `610ee4d81e` | FAIL | 33 | 15 | 0 | `/tmp/opencode/backoffice.gy8eEt` |
-| `danger-room` | `610ee4d81e` | FAIL | 8 | 2 | 0 | `/tmp/opencode/backoffice.ffQLWX` |
+| `self-test` | `610ee4d81e` | PASS | 51 | 0 | 0 | `/tmp/opencode/backoffice.dcHF0T` |
+| `quick` | `610ee4d81e` | PASS | 59 | 0 | 0 | `/tmp/opencode/backoffice.wjBb2l` |
+| `guards` | `610ee4d81e` | PASS | 7 | 0 | 0 | `/tmp/opencode/backoffice.1EMCGu` |
+| `attacks` | `610ee4d81e` | FAIL | 33 | 8 | 0 | `/tmp/opencode/backoffice.QEnQOE` |
+| `danger-room` | `610ee4d81e` | FAIL | 8 | 2 | 0 | `/tmp/opencode/backoffice.CfOcFi` |
 
 ## REAL DRIP-V2 FINDINGS
 
-None of these is a planted bug. Each file below, and the credit-tax files further down, was replayed alone on the same commit and failed the same way:
+None of these is a planted bug. Each file below was replayed alone on the same commit and failed the same way:
 `./backoffice/run.sh --custom-workload backoffice/evidence/danger-room-v2/<file>`. Severity is my judgment, not a product decision.
 
 ### 1. A week corrected downwards is credited to the wrong invoice (high)
@@ -56,7 +56,7 @@ None of these is a planted bug. Each file below, and the credit-tax files furthe
 - **Expected:** 40 h regular and 5 h overtime.
 - **Actual:** **45 h regular and 0 h overtime**. Gross is right at $950.00, because the extra half is paid on a separate line.
 - **Where:** `backoffice/contract/pay.ts:1042` `payHours` does not count the hours of that separate premium line.
-- **Repro:** `5-moved-week-hours.min.json` (attack 26, and seeds 6 and 8), and `swarm-2-moved-week.min.json` from the swarm. The shrinker stopped before that file was minimal and left a bill whose hours it had already cut, which failed on its own. I removed that act and three others by hand; the file now fails only on the hours
+- **Repro:** `5-moved-week-hours.min.json` (attack 26, and seeds 2 and 8), and `swarm-2-moved-week.min.json` from the swarm. The shrinker stopped before that file was minimal and left a bill whose hours it had already cut, which failed on its own. I removed that act and three others by hand; the file now fails only on the hours
 
 ## Product-policy observations
 
@@ -66,10 +66,11 @@ The first version of this report counted these two as bugs 4 and 6. A review sho
 
 - **Setup:** 40 h and 42 h at $50.00 plus 6%. A $50.00 credit.
 - **The books:** 6% of $50.00 is $3.00, so the memo is −$53.00. They round once for each invoice, as drip-v2 does when it issues one.
-- **drip-v2:** **−$53.01**. At 7.25% the first campaign's swarm also saw −$53.62 against −$53.63. `backoffice/invoicePart.ts:445` rounds the tax of each line's share, and drip-v2's own test (`backoffice/test/invoiceCredit.unit.test.ts:48`) asks for rounding "on the frozen line".
+- **drip-v2:** **−$53.01**. At 7.25% the swarm also saw −$53.62 against −$53.63. `backoffice/invoicePart.ts:445` rounds the tax of each line's share, and drip-v2's own test (`backoffice/test/invoiceCredit.unit.test.ts:48`) asks for rounding "on the frozen line".
 - **Effect:** a cent, either way, on a partial credit of an invoice with several taxed lines. Crediting the whole invoice still returns exactly the whole tax.
-- **Kept red:** the expected amount has not changed. Attack 24 still fails, and the cent now shows in every later balance as well.
-- **Repro:** `4-credit-tax-cents.min.json` (attack 24), and `swarm-1-credit-tax.min.json` as the first campaign's swarm shrank it
+- **How it is recorded:** the expected amount has not changed. A different memo is listed as an observation only when it equals, to the cent, a separate prediction that rounds each line's running total. The prediction starts from the lines of the issued invoice and never reads the memo. Any other amount is still a finding. Later balances use the prediction, so one cent does not turn into hundreds of repeats.
+- **How often:** the swarm made 30 credits on taxed invoices with several lines. Six were a cent apart, and all six matched the prediction. Attack 24 shows it too.
+- **Repro:** `4-credit-tax-cents.min.json` (attack 24), and `swarm-1-credit-tax.min.json` as the first campaign's swarm shrank it. Both now pass and list the observation
 
 ### B. An issued invoice stops showing seller details after the firm's tax number changes
 
@@ -86,13 +87,14 @@ The first version of this report counted these two as bugs 4 and 6. A review sho
 
 ## What changed after the review
 
-- **Books stay independent.** A wrong credit tax is no longer copied into the expected totals.
+- **Books stay independent.** A saved credit memo is no longer copied into the expected totals. See observation A for how the known cent is handled.
+- **Multi-line taxed credits** are back in the swarm after a second review; the first repair had left them out. A campaign that never reaches such a credit or its preview now fails.
 - **Bank files** are compared by exact transaction code (22, 32, 23, 33) and entry class (PPD). A COR entry without its 98 notice breaks rule N27. New unit tests cover both.
 - **Recorded branches** hold only what the crew did. No recorded branch has a generated ID in it, and the whole recorded run of seed 5, with its three branches, was replayed and passed.
 - **The last look** goes through every client-week in the main run and in every branch. Before, a branch looked at the newest 12 client-weeks only.
 - **A missing paycheck** is now a finding, not a crash. Checked once by dropping a saved paycheck on purpose.
 
-The wider last look and the changed swarm first failed in five of the eight seeds, on four causes besides finding 4. All four were mistakes in the simulator, not in drip-v2, and were fixed there:
+The wider last look and the changed swarm first failed in five of the eight seeds, on four causes besides the pay run's overtime display. All four were mistakes in the simulator, not in drip-v2, and were fixed there:
 
 1. It looked for open overpayments before the pay date of a check that was still paying one back. It now waits for that day. The old limit of 12 had hidden this.
 2. It paid into a new account over New Year before Nacha's three banking days were over, and then tried to resend a returned deposit in the next quarter.
@@ -104,10 +106,10 @@ The rules behind 1 to 3 were read from drip-v2 and are listed in [`expected.md`]
 ## What this does not prove
 
 - The danger room never compared vendor bills (I7), certified payroll (I11) or roles (I14): 0 comparisons. `quick`, `guards` and the older cases do.
-- `refund_of_unused_credit` was never reached by the swarm: 0 hits. It is not one of the eight mandatory situations. Attack 11 covers it.
+- `refund_of_unused_credit` was never reached by the swarm: 0 hits. It is not one of the ten mandatory situations. Attack 11 covers it.
 - The swarm does not pay, credit or write off single invoices of a client whose bill was corrected downwards until that account is settled, because finding 1 makes each balance unpredictable. So it cannot find a second bug hiding behind that one.
 - The swarm now puts the two jobs of its two-job worker on different days, because finding 3 makes the price random. Attack 23 keeps testing that case.
-- The swarm credits a taxed client only when the week is a single invoice line, where both roundings agree. Otherwise observation A would put every later total of that client a cent off. So taxed credits over several lines are tested by the attacks and not by the swarm.
+- For credit tax by line, the simulator follows drip-v2's published rule for splitting a credit over lines, so on that split the two are not independent.
 - Several first failures were mistakes in the simulator's own books, not in drip-v2. They were fixed by reading drip-v2's rules, so on those rules the two are not independent. Each is listed in [`expected.md`](../expected.md), "Rules the books follow". The two that matter most: sales tax is now rounded once per invoice, and the 12-cent limit on overtime round-ups is gone. In these runs the largest round-up was 15 cents.
 - In earlier runs a PostgreSQL process crashed twice (signals 6 and 11). The likely cause is the fake-clock library, but that is not proven. A crashed run is now repeated once and listed. The final runs had **0** crashes.
 - A bank file is compared with the fixture's exact transaction code and entry class. The fixtures only have PPD credits, so other classes are covered by the rule tests, not by a drip-v2 file.
@@ -156,15 +158,15 @@ The 22 briefed attacks are 29 cases. 23 to 26 were added for what the swarm or a
 | Case | Presses | Comparisons | Result | First of each finding |
 |---|---:|---:|---|---|
 | attack-01-correct-paid | 12 | 68 | pass | — |
-| attack-02-correct-credited | 7 | 46 | pass | — |
+| attack-02-correct-credited | 7 | 47 | pass | — |
 | attack-03-writeoff-reads | 10 | 64 | pass | — |
 | attack-04-writeoff-race | 12 | 58 | pass | — |
-| attack-05-frozen-tax | 8 | 50 | pass | — |
+| attack-05-frozen-tax | 8 | 51 | pass | — |
 | attack-06-every-surface | 8 | 111 | pass | — |
-| attack-07-credit-cap | 12 | 56 | pass | — |
+| attack-07-credit-cap | 12 | 57 | pass | — |
 | attack-08-credit-injection | 8 | 47 | pass | — |
-| attack-09-revised-after-credit | 9 | 45 | pass | — |
-| attack-10-credit-rounding | 7 | 49 | pass | — |
+| attack-09-revised-after-credit | 9 | 46 | pass | — |
+| attack-10-credit-rounding | 7 | 50 | pass | — |
 | attack-11-refund-room | 15 | 60 | pass | — |
 | attack-12-float-trap | 8 | 78 | pass | — |
 | attack-13-payment-replay | 6 | 60 | pass | — |
@@ -184,9 +186,9 @@ The 22 briefed attacks are 29 cases. 23 to 26 were added for what the swarm or a
 | attack-23-same-day-overtime | 18 | 20 | fail | I2 the same week costs every client the same ×1: expected `["1937.50"]`, got `["1903.50", "1937.50"]` |
 | attack-25-correction-stays-put | 11 | 38 | fail | I4 surface: issued invoice list ×1: expected `{"total": "1000.00", "open": "1000.00", "word": "Open"}`, got `{"total": "1000.00", "open": "400.00", "word": "Open"}`; I4 surface: invoice aging ×1: expected `"1000.00"`, got `"400.00"`; I4 surface: overdue alert ×1: expected `"1000.00"`, got `"400.00"`; I4 surface: payment sheet ×1: expected `"1000.00"`, got `"400.00"`; I4 receipt: unexpected refusal or crash ×1: expected `"expected operation to complete"`, got `"backoffice.issue_invoice: expected issued, got {\"status\":\"refused\",\"reason\":\"invalid_input\",\"line\":\"Payment exceeds what is owed on the chosen invoices.\"}"` |
 | attack-26-moved-week-hours | 6 | 19 | fail | I1 regular/OT hours: pat ×1: expected `["40", "5"]`, got `["45", "0"]` |
-| attack-24-credit-tax-cents | 6 | 26 | fail | I3 partial credit memo total ×1: expected `"-53.00"`, got `"-53.01"`; I4 A/R roll-forward ×2: expected `"4346.00"`, got `"4345.99"`; I4 surface: issued invoice list ×1: expected `{"total": "4399.00", "open": "4346.00", "word": "Open"}`, got `{"total": "4399.00", "open": "4345.99", "word": "Open"}`; I4 surface: invoice aging ×1: expected `"4346.00"`, got `"4345.99"`; I4 surface: overdue alert ×1: expected `"4346.00"`, got `"4345.99"`; I4 surface: payment sheet ×1: expected `"4346.00"`, got `"4345.99"` |
-| attack-22-preview-parity | 10 | 66 | pass | — |
-| attack-22-one-claim | 11 | 75 | pass | — |
+| attack-24-credit-tax-cents | 6 | 26 | pass | — |
+| attack-22-preview-parity | 10 | 67 | pass | — |
+| attack-22-one-claim | 11 | 76 | pass | — |
 | attack-22-employer-books | 9 | 60 | pass | — |
 
 ## Danger room seeds
@@ -195,31 +197,31 @@ Presses do not include those inside the three branches of each seed.
 
 | Case | Presses | Comparisons | Result | First of each finding |
 |---|---:|---:|---|---|
-| swarm-1-13w | 774 | 5502 | pass | — |
-| swarm-2-13w | 831 | 5888 | pass | — |
-| swarm-3-13w | 860 | 5936 | pass | — |
-| swarm-4-13w | 779 | 5536 | pass | — |
-| swarm-5-13w | 763 | 5719 | pass | — |
-| swarm-6-13w | 789 | 5584 | fail | I1 regular/OT hours: ada ×1: expected `["40", "5"]`, got `["45", "0"]` |
-| swarm-7-26w | 1618 | 12168 | pass | — |
-| swarm-8-52w | 3035 | 27927 | fail | I1 regular/OT hours: ada ×1: expected `["40", "5"]`, got `["45", "0"]` |
+| swarm-1-13w | 774 | 5517 | pass | — |
+| swarm-2-13w | 849 | 6009 | fail | I1 regular/OT hours: ada ×1: expected `["40", "5"]`, got `["45", "0"]` |
+| swarm-3-13w | 860 | 5940 | pass | — |
+| swarm-4-13w | 779 | 5544 | pass | — |
+| swarm-5-13w | 832 | 6064 | pass | — |
+| swarm-6-13w | 787 | 5679 | pass | — |
+| swarm-7-26w | 1601 | 12067 | pass | — |
+| swarm-8-52w | 3052 | 27664 | fail | I1 regular/OT hours: ada ×1: expected `["40", "5"]`, got `["45", "0"]` |
 
 ## ALWAYS
 
 | Invariant | Comparisons | Failed |
 |---|---:|---:|
-| I1 gross pay equals the exact wage rule | 7029 | 2 |
-| I2 an invoice equals its approved hours and fees | 2514 | 0 |
-| I3 tax and credits never pass the invoice | 1353 | 0 |
-| I4 what a client owes agrees on every screen | 3971 | 0 |
-| I5 net pay equals gross less what the books hold back | 7131 | 0 |
-| I6 approved, paid and billed hours agree | 7035 | 0 |
+| I1 gross pay equals the exact wage rule | 7122 | 2 |
+| I2 an invoice equals its approved hours and fees | 2505 | 0 |
+| I3 tax and credits never pass the invoice | 1428 | 0 |
+| I4 what a client owes agrees on every screen | 4149 | 0 |
+| I5 net pay equals gross less what the books hold back | 7197 | 0 |
+| I6 approved, paid and billed hours agree | 7114 | 0 |
 | I7 a vendor is owed only what its terms say | 0 | 0 |
-| I8 the ledger adds up to zero, in total and per legal employer | 31791 | 0 |
-| I9 a bank file is valid and pays the right accounts | 1529 | 0 |
-| I10 one press has one effect, and a refused press has none | 8825 | 0 |
+| I8 the ledger adds up to zero, in total and per legal employer | 31499 | 0 |
+| I9 a bank file is valid and pays the right accounts | 1541 | 0 |
+| I10 one press has one effect, and a refused press has none | 8814 | 0 |
 | I11 certified payroll agrees with the paycheck | 0 | 0 |
-| I12 every report puts money in the right period | 3050 | 0 |
+| I12 every report puts money in the right period | 3083 | 0 |
 | I13 every capability is accounted for | 32 | 0 |
 | I14 nobody without the role gets in | 0 | 0 |
 
@@ -227,25 +229,27 @@ Presses do not include those inside the three branches of each seed.
 
 | Situation | Hits | Seeds that reached it |
 |---|---:|---:|
-| sequential_partial_credits | 80 | 8/8 |
-| payment_reversal_reopens_invoice | 45 | 8/8 |
+| sequential_partial_credits | 65 | 7/8 |
+| payment_reversal_reopens_invoice | 44 | 8/8 |
 | ach_return_and_reissue | 10 | 6/8 |
-| hours_zero_baseline_and_re_revision | 22 | 7/8 |
-| preview_vs_commit_parity | 72 | 8/8 |
-| idempotency_replay_and_conflict | 53 | 7/8 |
+| hours_zero_baseline_and_re_revision | 21 | 8/8 |
+| preview_vs_commit_parity | 76 | 8/8 |
+| idempotency_replay_and_conflict | 54 | 8/8 |
 | liveness_drained_after_chaos | 32 | 8/8 |
-| year_boundary_redate_or_rollover | 12 | 8/8 |
-| lost_answer_retried | 1505 | 8/8 |
-| stale_press_refused | 289 | 7/8 |
-| lock_against_discard_race | 72 | 7/8 |
+| year_boundary_redate_or_rollover | 14 | 8/8 |
+| multi_line_taxed_credit | 30 | 6/8 |
+| multi_line_taxed_preview | 6 | 4/8 |
+| lost_answer_retried | 1497 | 8/8 |
+| stale_press_refused | 290 | 7/8 |
+| lock_against_discard_race | 67 | 7/8 |
 | branch_from_checkpoint | 8 | 8/8 |
-| short_check_across_three_invoices | 42 | 7/8 |
-| write_off_after_partial_payment | 49 | 8/8 |
-| corrected_bank_retry | 4 | 4/8 |
-| backdated_start | 8 | 8/8 |
-| state_transfer | 7 | 6/8 |
-| termination | 5 | 5/8 |
+| short_check_across_three_invoices | 41 | 7/8 |
+| write_off_after_partial_payment | 60 | 8/8 |
+| corrected_bank_retry | 5 | 5/8 |
+| backdated_start | 7 | 7/8 |
+| state_transfer | 9 | 7/8 |
+| termination | 4 | 3/8 |
 | void_and_reissue | 47 | 8/8 |
-| approval_after_cutoff | 109 | 8/8 |
+| approval_after_cutoff | 116 | 8/8 |
 | refund_of_unused_credit | 0 | 0/8 |
 | bank_test_before_money | 5 | 5/8 |

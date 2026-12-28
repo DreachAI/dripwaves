@@ -260,7 +260,10 @@ export const attacks: Record<(typeof PROBES)[number], Probe> = {
       opKey(previewCredit.name));
     await s.denied(issue, creditPress(s, bill, fixed(before + 1n)), REFUSED, { label: "one cent past the credit preview is refused" });
     await s.money({ kind: "credit", invoice: must(a.invoice, "invoice"), as: `${a.invoice}-parity`, amount: must(a.amount, "amount") });
-    if (s.check("I10", "the preview falls by exactly the credit", fixed(before - O.cents(a.amount!)), fixed(await look()))) s.sometimes("preview_vs_commit_parity");
+    if (s.check("I10", "the preview falls by exactly the credit", fixed(before - O.cents(a.amount!)), fixed(await look()))) {
+      s.sometimes("preview_vs_commit_parity");
+      if (bill.tax && s.creditLines.get(bill.id)!.length > 1) s.sometimes("multi_line_taxed_preview");
+    }
   },
   /** One short check, oldest invoice first. What the sheet shows is what the press must save, to the cent. */
   async "payment-parity"(s, a) {

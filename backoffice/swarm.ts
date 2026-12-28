@@ -175,17 +175,9 @@ export class Crew {
     return this.recent(rows);
   }
   credited(key: string) { return [...this.s.bills].some(([, b]) => `${b.client}/${b.end}` === key && b.amounts.some((m) => m.kind === "credit" || m.kind === "writeoff")); }
-  /** One line on a taxed invoice, so rounding a credit's tax by line or by invoice gives the same cent. drip-v2 rounds by line, the
-   * books by invoice; attack-24 keeps that difference red. Here it would put every later total of the client one cent off. */
-  oneLine(client: string, end: string) {
-    if (!this.s.workload.clients.find((x) => x.id === client)?.tax) return true;
-    const sheets = [...this.s.sheets.values()].filter((x) => x.end === end && this.s.job(x.job).client === client);
-    return sheets.length === 1 && sheets.every((x) => O.over(O.sum(x.days.map((h) => O.q(h))), O.q(40))[0] === 0n && O.q(x.bonus)[0] === 0n && !x.reimburse &&
-      this.s.card(x.job).terms.every(({ from }) => from <= addDay(end, -6) || from > end));
-  }
-  /** One invoice for the week that may take a credit, nothing corrected on it and nothing still on its way to it. */
+  /** One invoice for the week, nothing corrected on it and nothing still on its way to it. */
   only(client: string, end: string) {
-    return this.oneLine(client, end) && [...this.s.bills].filter(([, b]) => b.client === client && b.end === end && b.subtotal > 0n).length === 1 &&
+    return [...this.s.bills].filter(([, b]) => b.client === client && b.end === end && b.subtotal > 0n).length === 1 &&
       this.active(end).filter((j) => j.client === client).every((j) => this.s.sheets.get(`${j.id}/${end}`)?.approved);
   }
   /** New hours for a finished week, through approval and a corrected invoice. */

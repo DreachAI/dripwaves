@@ -187,6 +187,10 @@ export class Simulation {
   readonly vendorIssued = new Map<string, string>();
   readonly meals = new Map<string, Set<string>>();
   readonly outside = new Map<string, { day: string; amount: bigint }[]>();
+  /** Known product choices that differ from these books by an amount the simulator predicts by itself. Each is listed in the report. */
+  readonly policies: { check: string; expected: string; actual: string; step: number }[] = [];
+  /** Each issued line that was credited, with what the line-by-line rule has given back so far. */
+  readonly creditLines = new Map<string, { id: string; amount: bigint; tax: bigint; credited: bigint; returned: bigint }[]>();
   /** Principal and tax already credited, by invoice and line. Each memo rounds the running total, never its own share. */
   readonly credited = new Map<string, { principal: bigint; tax: bigint }>();
   readonly invoiced = new Map<string, O.Billing>();
@@ -243,11 +247,11 @@ export class Simulation {
     if (parent) {
       this.files = parent.files; this.vertex = parent.vertex; this.measures = parent.measures;
       const { clients, portals, people, cards, sheets, newest, checks, checksById, checksByWorker, workers, firms, employerIds, achIds, recoveries, bills,
-        vendorIssued, meals, outside, credited, invoiced, concessions, receipts, movements, postings, sickChanges, givingBack, openings, openingFiles,
+        vendorIssued, meals, outside, credited, creditLines, invoiced, concessions, receipts, movements, postings, sickChanges, givingBack, openings, openingFiles,
         placementFees, hiredOn, billedAs, resolved } = parent;
       // One clone, so a paycheck or a payment that two books share is still one object in the copy.
       Object.assign(this, structuredClone({ clients, portals, people, cards, sheets, newest, checks, checksById, checksByWorker, workers, firms, employerIds,
-        achIds, recoveries, bills, vendorIssued, meals, outside, credited, invoiced, concessions, receipts, movements, postings, sickChanges, givingBack,
+        achIds, recoveries, bills, vendorIssued, meals, outside, credited, creditLines, invoiced, concessions, receipts, movements, postings, sickChanges, givingBack,
         openings, openingFiles, placementFees, hiredOn, billedAs, resolved }));
       return;
     }
@@ -316,6 +320,7 @@ export class Simulation {
   /** A copy's results count as this firm's, found at the act that split them. */
   absorb(child: Simulation) {
     for (const f of child.findings) this.findings.push({ ...f, step: this.step });
+    for (const p of child.policies) this.policies.push({ ...p, step: this.step });
     for (const c of child.ceilings) this.ceilings.push({ ...c, step: this.step });
     for (const b of child.blockedActs) this.blockedActs.push({ ...b, step: this.step });
     for (const [key, n] of Object.entries(child.checked) as [O.Invariant, number][]) this.checked[key] = (this.checked[key] ?? 0) + n;
@@ -1293,23 +1298,51 @@ export class Simulation {
         const sofar = this.credited.get(`${bill.id}/${a.job ?? ""}`) ?? { principal: 0n, tax: 0n }, principal = sofar.principal + amount;
         const tax = O.creditTax(principal, base, baseTax) - sofar.tax;
         const [saved] = await this.w.admin<{ total: string }[]>`select total::text from invoice where id = ${result.invoiceId}::uuid`;
-        // What was saved is only compared. The books keep their own tax, so a wrong cent stays wrong in every later total too.
-        this.check("I3", "partial credit memo total", fixed(-amount - tax), saved ? fixed(O.cents(saved.total)) : null, opKey(issue.name));
+        const byLine = await this.creditTaxByLine(bill, amount, lineId), expected = fixed(-amount - tax), actual = saved ? fixed(O.cents(saved.total)) : null;
+        // The books round a credit's tax once for the invoice, drip-v2 for each line. That is a product choice, so it is an observation, but only
+        // when the memo is exactly what the simulator works out for the line rule. The later totals then use that prediction, never the saved memo.
+        const policy = actual !== expected && actual === fixed(-amount - byLine), returned = policy ? byLine : tax;
+        if (policy) this.policies.push({ check: "credit tax rounded by line, not by invoice", expected, actual, step: this.step });
+        else this.check("I3", "partial credit memo total", expected, actual, opKey(issue.name));
+        if (bill.tax && this.creditLines.get(bill.id)!.length > 1) this.sometimes("multi_line_taxed_credit");
         this.credited.set(`${bill.id}/${a.job ?? ""}`, { principal, tax: sofar.tax + tax });
         if (sofar.principal) this.sometimes("sequential_partial_credits");
-        const part = { kind: "credit", amount: amount + tax, day: paidOn } as const;
+        const part = { kind: "credit", amount: amount + returned, day: paidOn } as const;
         this.move(bill.client, part); bill.amounts.push(part);
-        this.post(paidOn, "Revenue", "AR", amount); this.post(paidOn, "Tax", "AR", tax);
-        this.bills.set(a.as, { ...bill, id: must(result.invoiceId, "credit memo ID"), subtotal: -amount, tax: -tax, amounts: [part] });
+        this.post(paidOn, "Revenue", "AR", amount); this.post(paidOn, "Tax", "AR", returned);
+        this.bills.set(a.as, { ...bill, id: must(result.invoiceId, "credit memo ID"), subtotal: -amount, tax: -returned, amounts: [part] });
         if (a.job && scoped) {
           const entries = this.concessions.get(key) ?? new Map();
           const prior = entries.get(a.job);
-          entries.set(a.job, { subtotal: (prior?.subtotal ?? 0n) + amount, tax: (prior?.tax ?? 0n) + tax, work: scoped });
+          entries.set(a.job, { subtotal: (prior?.subtotal ?? 0n) + amount, tax: (prior?.tax ?? 0n) + returned, work: scoped });
           this.concessions.set(key, entries);
-        } else this.invoiced.set(key, { ...before, subtotal: before.subtotal - amount, tax: before.tax - tax, total: before.total - amount - tax });
+        } else this.invoiced.set(key, { ...before, subtotal: before.subtotal - amount, tax: before.tax - returned, total: before.total - amount - returned });
       }
       await this.ar(bill.client, bill.end);
     }
+  }
+
+  /** The tax a credit returns when each line rounds its own running total. Worked out from the lines as issued, never from the memo. */
+  async creditTaxByLine(bill: Bill, amount: bigint, lineId?: string) {
+    if (!this.creditLines.has(bill.id)) {
+      const rows = await this.w.admin<{ id: string; amount: string; tax: string }[]>`select id::text, amount::text, coalesce(data->'tax'->>'amount', '0') as tax
+        from line where invoice_id = ${bill.id}::uuid and code <> 'sales_tax' order by id`;
+      const lines = rows.map((r) => ({ id: r.id, amount: O.cents(r.amount), tax: O.cents(r.tax), credited: 0n, returned: 0n }));
+      const total = (of: "amount" | "tax") => fixed(lines.reduce((n, l) => n + l[of], 0n));
+      this.check("I3", "the lines of a credited invoice add up to it", [fixed(bill.subtotal), fixed(bill.tax)], [total("amount"), total("tax")]);
+      this.creditLines.set(bill.id, lines);
+    }
+    const open = this.creditLines.get(bill.id)!.filter((l) => l.amount > l.credited && (!lineId || l.id === lineId));
+    const all = open.reduce((n, l) => n + l.amount - l.credited, 0n);
+    let reached = 0n, given = 0n, tax = 0n;
+    for (const l of open) {
+      reached += l.amount - l.credited;
+      const upTo = O.creditTax(amount, all, reached);
+      l.credited += upTo - given; given = upTo;
+      const owed = O.creditTax(l.credited, l.amount, l.tax);
+      tax += owed - l.returned; l.returned = owed;
+    }
+    return tax;
   }
 
   async export(a: { from: string; through: string }, saved = false) {
@@ -2067,7 +2100,7 @@ test(job.id, async () => {
     ...(job.workload.acts.some((a) => ["swarm", "branch", "heal"].includes(a.kind)) && sim ? { workload: { ...job.workload, acts: sim.trace }, sometimes: Object.fromEntries([...[...MANDATORY, ...WANTED].map((name) => [name, 0]), ...sim.milestones]),
       mandatory: MANDATORY, always: ALWAYS, branchMinima: sim.branchMinima } : {}),
     coverage: sim?.coverage ?? {}, metrics: sim?.metrics() ?? {}, clock: sim?.probes ?? [], mutationApplied,
-    ceiling_only: sim?.ceilings ?? [], blocked: sim?.blockedActs ?? [],
+    ceiling_only: sim?.ceilings ?? [], policies: sim?.policies ?? [], blocked: sim?.blockedActs ?? [],
     resources: { clientStatements: sim?.queryCount ?? 0, rssMaxKiB: process.resourceUsage().maxRSS, rssSampledBytes: sim?.peakSampledRss ?? 0 },
   }));
 });

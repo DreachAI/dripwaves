@@ -227,7 +227,7 @@ the setup is new but the rule is not.
 | 21 redate-year | A check moves from Dec 31 to Jan 4: 800.00 leaves 2026 and is in **2027**. | Wages count in the year paid |
 | 22 preview-parity, one-claim, employer-books | What a preview shows is what the press saves, to the cent. Two identical presses at once save one row. Cedar and Birch each have a ledger that balances alone. | One press, one result |
 | 23 same-day-overtime | Eight clients buy the same week: 39 h at 35.00 and 8 h at 52.00 on two jobs of one worker, both worked on the last day. Nothing says which came last, so any one order is fine, but all eight must be billed **the same**. | Same work, same price |
-| 24 credit-tax-cents | 40 h and 42 h at 50.00 plus 6%. A 50.00 credit returns 6% of 50.00, **3.00**, and every later balance follows from that. drip-v2 rounds the tax of each line instead and returns 3.01. Which one is right is a product choice; the books keep 3.00. | Tax rounded once for each invoice, as when it was issued |
+| 24 credit-tax-cents | 40 h and 42 h at 50.00 plus 6%. A 50.00 credit returns 6% of 50.00, **3.00**. drip-v2 rounds the tax of each line instead and returns 3.01. Which one is right is a product choice, so it is listed as a policy observation. The expected 3.00 does not change. | Tax rounded once for each invoice, as when it was issued |
 | 25 correction-stays-put | Two unpaid invoices of 1,000.00. The second week falls from 40 h to 16 h, 600.00 less. The first invoice still has **1,000.00** open, the client owes 1,400.00, and a 1,000.00 payment of the first invoice is accepted. | A correction belongs to the week it corrects |
 | 26 moved-week-hours | 45 h in a week with a move from PA to OH on Thursday: 40 h regular and **5 h** overtime, 950.00. | 29 CFR 778.110 |
 
@@ -240,7 +240,6 @@ database is frozen and three copies live on from that moment. At the end every f
 
 - **ALWAYS** lists what must hold after every press. **SOMETIMES** lists what the campaign must have done at least once. A mandatory line with 0 hits fails the campaign.
 - The crew does not pay, credit or write off single invoices of a client whose bill was corrected downwards until that account is settled. Attack 25 records why.
-- The crew gives a taxed client a credit only when the week is one invoice line. Attack 24 records why.
 - The last look goes through every week of every client, however old, in the main run and in each copy.
 
 ## Rules the books follow
@@ -255,6 +254,7 @@ Changed or first written down on 2026-12-28, while building the attacks and the 
 - **A new account waits three banking days after its $0.00 test.** That is Nacha's wait, and a bank holiday does not count. Until then the worker is paid on paper.
 - **A returned deposit is sent again only inside its own quarter.** After that drip-v2 offers a paper check instead. This is its own rule, and the crew follows it.
 - **An overpayment cannot be settled while an installment waits for its pay date.** The office waits for that day, then settles the rest. So the last look comes the next day, or on the pay date of the last such check if that is later.
+- **Credit tax may be rounded by line.** The books round it once for the invoice, and that stays the expected amount. A different memo is a policy observation only when it equals, to the cent, a separate prediction that rounds each line's running total. Later balances then use the prediction, never the saved memo. Any other amount is a finding.
 - **An agreed recovery stays inside its quarter.** A check that takes money back cannot move to another quarter. If it is handed over after its quarter, the office has to confirm that. Money counts as recovered once that check is paid and its pay date has come.
 - **A voided check stays in the pay register on its pay date, and is taken back on the day of the void.** The ledger already worked that way. drip-v2 did not until [#12713](https://github.com/DripYCx26/drip-v2/pull/12713) on 2026-12-28; attack 17 found the gap the same morning.
 - **Taking an overpayment out of later pay needs the worker's written consent.** The fixture gives it. The law behind it is drip-v2's own reading and is not checked here.

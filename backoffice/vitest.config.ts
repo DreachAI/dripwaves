@@ -69,6 +69,30 @@ const plants: Record<string, readonly [file: string, from: string, to: string]> 
     "amount: share(tax.amount, credited?.tax),",
     'amount: "0.00",',
   ],
+  sick_leave_accrual_drop: ["backoffice/paySick.ts", "balance += entry?.worked ?? 0n;", "balance += 0n;"],
+  meal_penalty_skip: [
+    "backoffice/payMeals.ts",
+    "for (const { companyId, workday, kind, amount, applicationId } of meals) {",
+    "for (const { companyId, workday, kind, amount, applicationId } of []) {",
+  ],
+  placement_fee_drop: [
+    "backoffice/accounting.ts",
+    'if (line.kind === "placement_fee") account = "placement_fees";',
+    'if (line.kind === "placement_fee") continue;',
+  ],
+  opening_ytd_drop: [
+    "backoffice/payStub.ts",
+    "    if (recorded === null) return [];\n    const netUsd",
+    "    if (recorded === null || prior.week_ending === null) return [];\n    const netUsd",
+  ],
+  give_back_drop: ["backoffice/payDeductions.ts", "entry.gives_back ? -limit :", "entry.gives_back ? 0n :"],
+  overpayment_resolve_drop: [
+    "backoffice/payQuote.ts",
+    'remainingUsd: closed ? "0.00" : signedAmount(remaining),',
+    "remainingUsd: signedAmount(remaining),",
+  ],
+  prenote_wait_skip: ["backoffice/contract/ach.ts", "if (!prenoteDays || (qualifyingDate !== null", "if (reserved.has(key) || (qualifyingDate !== null"],
+  role_guard_drop: ["base/caller.ts", "if (adminInPerson(caller)) return null;", "if (inPerson(caller)) return null;"],
   year_rollover: [
     "backoffice/store/paycheckHistory.ts",
     "and k.pay_date >= ${span.from}::date and k.pay_date < ${span.until}::date",

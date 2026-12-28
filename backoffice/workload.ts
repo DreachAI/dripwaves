@@ -3,9 +3,10 @@ import { z } from "../../../base/node_modules/zod/index.js";
 
 const key = z.string().regex(/^[a-z0-9-]+$/);
 const nonnegative = z.string().regex(/^\d+(?:\.\d{1,6})?$/);
+const signed = z.string().regex(/^-?\d+(?:\.\d{1,6})?$/);
 const day = z.iso.date();
 const at = z.iso.datetime({ offset: true });
-const state = z.enum(["PA", "TX", "OH", "CA", "CO", "AK", "NV", "KY", "NY"]);
+const state = z.enum(["PA", "TX", "OH", "CA", "CO", "AK", "NV", "KY", "NY", "OR", "WA"]);
 const employer = z.strictObject({ id: key, name: z.string(), fein: z.string().optional() });
 const client = z.strictObject({
   id: key, tax: nonnegative.optional(), paServiceFee: z.boolean().optional(),
@@ -15,14 +16,34 @@ const client = z.strictObject({
 const worker = z.strictObject({
   id: key, employer: key, contractor: z.boolean().optional(),
   deduction: z.strictObject({ installment: nonnegative, cap: nonnegative.optional(), annual: nonnegative.optional() }).optional(),
-  bank: z.strictObject({ account: z.string().regex(/^\d{4,17}$/), split: nonnegative.optional() }).optional(),
+  bank: z.strictObject({ account: z.string().regex(/^\d{4,17}$/), split: nonnegative.optional(),
+    /** The bank has not tested this account yet. */
+    untested: z.literal(true).optional() }).optional(),
+  /** Track this worker's sick leave bank. `opening` is what the previous payroll provider left them. */
+  sick: z.strictObject({ place: z.enum(["CA", "NY"]), opening: nonnegative }).optional(),
 });
 const job = z.strictObject({
   id: key, client: key, worker: key, state, pay: nonnegative, bill: nonnegative,
   unit: z.enum(["hour", "day", "week"]).optional(),
   shiftPay: nonnegative.optional(), shiftBill: nonnegative.optional(), vendor: key.optional(),
   certified: z.boolean().optional(), exempt: z.literal(true).optional(), allowance: nonnegative.optional(),
+  /** Temp-to-hire: the fee the client owes when it hires the worker. */
+  convertFee: nonnegative.optional(),
+  /** New York work outside New York City and Westchester, which have their own sick leave laws. */
+  upstate: z.literal(true).optional(),
 });
+const leave = z.strictObject({ date: day, hours: nonnegative, origin: z.enum(["sick", "prenatal"]) });
+/** What a report needs beside its name is checked where it is read. */
+const REPORTS = ["unbilled", "payroll-clients", "hours", "po-usage", "sales-tax", "tax-owed", "credit-room", "payment-preview",
+  "refund-room", "invoice-pdf", "portal-invoices", "draft-invoice", "download-accounting", "stubs", "w4-copy", "ai-review"] as const;
+/** Everything a wrong caller is made to press. A mark after # tells two uses of one press apart. */
+export const GUARDED = ["backoffice.issue_paychecks", "backoffice.lock_paychecks", "backoffice.void_paycheck", "backoffice.discard_paycheck",
+  "backoffice.mark_paycheck_paid_by_check", "backoffice.download_ach", "backoffice.mark_ach_sent", "backoffice.reverse_payment",
+  "backoffice.issue_invoice", "backoffice.issue_invoice#receipt", "backoffice.issue_invoice#writeoff", "backoffice.give_back_deduction",
+  "backoffice.resolve_overpayment", "backoffice.edit_payroll", "backoffice.adjust_sick_balance", "backoffice.pay_run", "backoffice.pay_register",
+  "backoffice.sick_leave", "backoffice.unemployment_claims", "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax",
+  "backoffice.hours", "backoffice.invoice_pdf", "backoffice.preview_invoice_credit"] as const;
+const guarded = { client: key, end: day, worker: key, invoice: key.optional(), ops: z.array(z.enum(GUARDED)).min(1) };
 const step = <const K extends string, T extends z.ZodRawShape>(kind: K, fields: T) => z.strictObject({
   kind: z.literal(kind), at: at.optional(), mode: z.enum(["replay", "double", "stale", "barrier"]).optional(),
   expect: z.string().optional(), ...fields,
@@ -31,7 +52,7 @@ const acts = z.discriminatedUnion("kind", [
   step("record", { job: key, end: day, days: z.array(nonnegative).length(7), shifts: z.boolean().optional(), bonus: nonnegative.optional(),
     bonusFrom: day.optional(),
     reimburse: z.strictObject({ expense: nonnegative, mileage: nonnegative, perDiem: nonnegative.optional() }).optional(),
-    leave: z.strictObject({ date: day, hours: nonnegative, origin: z.enum(["sick", "prenatal"]) }).optional() }),
+    leave: leave.optional(), leaves: z.array(leave).min(1).optional() }),
   step("csv-hours", { job: key, end: day, days: z.array(nonnegative).length(7) }),
   step("reject-hours", { job: key, end: day, hours: z.string().max(30) }),
   step("punch", { job: key, end: day, day, hours: z.number().min(0.25).max(18), live: z.boolean().optional(),
@@ -41,7 +62,34 @@ const acts = z.discriminatedUnion("kind", [
   step("attendance", { day, job: key, remove: z.literal(true).optional() }),
   step("call-off", { day, job: key }),
   step("separate", { day, job: key }),
-  step("opening", { job: key, day }),
+  step("opening", { job: key, day, wages: nonnegative.optional() }),
+  /** A week the old provider may have paid: `covered` workers stay held, the others are released to be paid here. */
+  step("opening-release", { job: key, end: day, covered: z.literal(true).optional() }),
+  step("opening-compare", { job: key }),
+  step("opening-review", { job: key, wages: nonnegative }),
+  step("opening-correct", { job: key, wages: nonnegative }),
+  step("opening-tax", { job: key }),
+  step("compare-payroll", { client: key, end: day, payDate: day }),
+  step("ach-retry", { client: key, end: day }),
+  /** One worker's Social Security number is saved as another's, then put right. */
+  step("same-number", { job: key, other: key, end: day }),
+  step("bank-wait", { client: key, end: day }),
+  step("ach-return-again", { client: key, end: day }),
+  step("end-early", { job: key, cause: z.enum(["quit"]) }),
+  step("new-hire", { from: day, through: day, state }),
+  step("aca", { month: day }),
+  step("eeo", { end: day }),
+  step("i9-copy", { job: key }),
+  step("injury", { job: key, day }),
+  step("unemployment", { job: key, from: day, through: day }),
+  step("finance", { invoice: key }),
+  step("refuse-roles", guarded),
+  step("refuse-workspace", guarded),
+  step("refuse-links", { invoice: key, other: key, job: key, stranger: key }),
+  step("refuse-state", { what: z.enum(["void-again", "discard-locked", "lock-again", "paid-again", "issue-stale", "lock-stale", "unrecorded-hours",
+    "receipt-again", "refund-too-much", "credit-too-much", "writeoff-too-much", "vendor-again"]), client: key.optional(), end: day.optional(),
+    worker: key.optional(), job: key.optional(), invoice: key.optional(), receipt: key.optional() }),
+  step("refuse-frequency", { anchor: day }),
   step("w4", { job: key, replacement: z.literal(true).optional() }),
   step("i9", { job: key, reverify: z.literal(true).optional() }),
   step("job-premium", { job: key, pay: nonnegative, bill: nonnegative }),
@@ -50,7 +98,12 @@ const acts = z.discriminatedUnion("kind", [
   step("move-site", { job: key, from: day, state }),
   step("bill", { client: key, end: day, as: key }),
   step("credit", { invoice: key, amount: nonnegative, as: key, job: key.optional() }),
-  step("fee", { client: key, worker: key, amount: nonnegative, as: key }),
+  step("fee", { client: key, worker: key, amount: nonnegative, as: key,
+    terms: z.enum(["retained", "direct"]).optional() }),
+  step("convert", { job: key, as: key }),
+  step("sick-adjust", { worker: key, day, hours: signed, refused: z.string().optional() }),
+  step("unpaid-leave", { job: key, type: z.enum(["fmla", "military", "jury"]), from: day, through: day, refused: z.string().optional() }),
+  step("give-back", { client: key, end: day, worker: key, amount: nonnegative, refused: z.string().optional() }),
   step("receipt", {
     client: key, as: key, amount: nonnegative, invoice: key.optional(), msp: nonnegative.optional(),
     oldest: z.literal(true).optional(), employer: key.optional(),
@@ -70,10 +123,15 @@ const acts = z.discriminatedUnion("kind", [
   step("lock", { client: key, end: day, ach: z.boolean().optional() }),
   step("paper-check", { client: key, end: day, worker: key, number: z.string().regex(/^\d+$/), positivePay: z.literal(true).optional() }),
   step("recover", { client: key, end: day, worker: key, limit: nonnegative.optional(),
-    choice: z.enum(["later_pay", "outside", "waive"]).optional() }),
-  step("meal", { job: key, day, end: day }),
+    choice: z.enum(["later_pay", "outside", "waive"]).optional(), repeat: z.string().optional() }),
+  step("meal", { job: key, day, end: day, rest: z.literal(true).optional(), waive: z.literal(true).optional() }),
+  /** Read one report or document and tie it to the same books as every other act. */
+  step("report", { of: z.enum(REPORTS), client: key.optional(), job: key.optional(), worker: key.optional(), invoice: key.optional(),
+    end: day.optional(), from: day.optional(), through: day.optional(), amount: nonnegative.optional() }),
+  step("release-billing", { job: key, end: day }),
+  step("no-meal-offer", { job: key, day, end: day }),
   step("void", { client: key, end: day, worker: key }),
-  step("ach", { client: key, end: day, payDate: day, prepared: day, returned: z.boolean().optional(),
+  step("ach", { client: key, end: day, payDate: day, prepared: day, returned: z.boolean().optional(), sent: z.literal(true).optional(),
     prenote: z.literal(true).optional(), voidFile: z.literal(true).optional() }),
   step("vendor", { company: key, invoice: key, end: day, issue: z.boolean().optional(), pay: z.boolean().optional() }),
   step("register", { end: day, period: z.enum(["quarter", "year", "ytd"]) }),
@@ -84,6 +142,9 @@ const workload = z.strictObject({
   employers: z.array(employer).min(1), clients: z.array(client), workers: z.array(worker), jobs: z.array(job),
   acts: z.array(acts).min(1), unshifted: z.literal(true).optional(), biweeklyAnchor: day.optional(),
   nativeOnboarding: z.literal(true).optional(),
+  sickSize: z.enum(["1–4", "5–99", "100+"]).optional(),
+  /** Days each worker was employed before the first week, 60 unless a rule needs longer service. */
+  tenure: z.number().int().min(1).max(400).optional(),
 });
 export const WORKLOAD_SCHEMA = z.toJSONSchema(workload);
 export type Workload = z.infer<typeof workload>;
@@ -121,7 +182,9 @@ export function decode(value: unknown): Workload {
     const exhausted = a.kind === "lock" && a.ach && a.expect === "ach_file_id_exhausted" && !a.mode;
     if ((a.mode === "stale" || a.expect !== undefined) && !exhausted && !["record", "bill", "pay"].includes(a.kind))
       throw new Error(`${a.kind} does not accept a stale token or an expected refusal`);
-    if (a.mode && (["tax", "export", "register", "certified", "ach"].includes(a.kind) ||
+    if (a.mode && (["tax", "export", "register", "certified", "ach", "no-meal-offer", "report", "bank-wait", "ach-retry", "same-number",
+      "opening-compare", "opening-review", "opening-tax", "compare-payroll", "ach-return-again", "aca", "eeo", "i9-copy", "finance", "new-hire",
+      "refuse-roles", "refuse-workspace", "refuse-links", "refuse-state", "refuse-frequency"].includes(a.kind) ||
       (a.kind === "vendor" && !a.issue && !a.pay)))
       throw new Error(`${a.kind} has no press for ${a.mode}`);
     for (const name of ["job", "worker", "client", "company", "portal", "employer"] as const) {
@@ -170,6 +233,7 @@ const jobAt = (state: Job["state"], pay: string, bill: string, n = 1): Job =>
 const record = (days: string[], extra?: Partial<Extract<Act, { kind: "record" }>>): Act =>
   ({ kind: "record", job: "job-1", end, at: open, days, mode: replay, ...extra });
 const approved = (jobs = ["job-1"]): Act => ({ kind: "approve", end, jobs, mode: replay });
+const lock: Act = { kind: "lock", client: "client-1", end };
 const issue = (at?: string): Act => ({ kind: "bill", client: "client-1", end, as: "invoice", mode: replay, at });
 const pay: Act = { kind: "pay", client: "client-1", end, mode: replay };
 const tax: Act = { kind: "tax" };
@@ -341,6 +405,237 @@ const golden: Record<string, Workload> = {
     ],
   ),
 };
+
+const week0 = "2026-12-13", week2 = "2026-12-27", week3 = "2027-01-03", week4 = "2027-01-10";
+const closes = (end: string) => noon(addDay(end, 1));
+/** One worker's whole week for client-1: hours, approval, check, tax and lock. */
+const paidWeek = (end: string, days: string[], extra?: Partial<Extract<Act, { kind: "record" }>>): Act[] => [
+  record(days, { end, at: closes(end), ...extra }), { ...approved(), end }, { ...pay, end, payDate: addDay(end, 1) }, tax, { ...lock, end },
+];
+const sick = (days: string[]) => days.map((date) => ({ date, hours: "8", origin: "sick" as const }));
+const fein = "12-3456789";
+const cedar = [{ id: "firm", name: "Fixture Staffing", fein }];
+
+Object.assign(golden, {
+  "sick-ca": base([jobAt("CA", "20", "30")], [
+    ...paidWeek(end, full),
+    { kind: "sick-adjust", worker: "pat", day: addDay(week2, -5), hours: "1", at: closes(week2), mode: replay },
+    ...paidWeek(week2, weekdays([0, 8, 8, 8, 8]), { leaves: sick([addDay(week2, -6)]) }),
+    { kind: "sick-adjust", worker: "pat", day: week2, hours: "-10", refused: "conflict" },
+    ...paidWeek(week3, weekdays([0, 8, 8, 8, 8]), { leaves: sick([addDay(week3, -6)]) }),
+    { kind: "unpaid-leave", job: "job-1", type: "jury", from: addDay(week3, -5), through: addDay(week3, -4), refused: "conflict" },
+    { kind: "unpaid-leave", job: "job-1", type: "jury", from: addDay(week4, -6), through: addDay(week4, -5), mode: replay },
+  ], { zone: "America/Los_Angeles", employers: cedar, tenure: 120,
+    workers: [{ id: "pat", employer: "firm", sick: { place: "CA", opening: "7" } }] }),
+  "sick-ny": base([{ ...jobAt("NY", "20", "30"), upstate: true }], [
+    ...paidWeek(end, full),
+    ...paidWeek(week2, weekdays([]), { leaves: sick([6, 5, 4, 3, 2].map((n) => addDay(week2, -n))) }),
+    ...paidWeek(week3, weekdays([0, 8, 8]), { leaves: sick([addDay(week3, -6)]) }),
+    ...paidWeek(week4, weekdays([0, 8, 8, 8, 8]), { leaves: sick([addDay(week4, -6)]) }),
+  ], { employers: cedar, sickSize: "5–99", workers: [{ id: "pat", employer: "firm", sick: { place: "NY", opening: "48" } }] }),
+  "meal-ca": base([jobAt("CA", "20", "30"), { ...jobAt("CA", "30", "45", 2), client: "client-1" }], [
+    { kind: "punch", job: "job-1", end, day: addDay(end, -6), hours: 8, at: open, missedMeal: true, mode: replay },
+    { kind: "punch", job: "job-2", end, day: addDay(end, -5), hours: 8, missedMeal: true, mode: replay },
+    approved(["job-1", "job-2"]),
+    { kind: "meal", job: "job-1", end, day: addDay(end, -6), mode: replay },
+    { kind: "meal", job: "job-1", end, day: addDay(end, -6), rest: true, mode: replay },
+    { kind: "meal", job: "job-2", end, day: addDay(end, -5), mode: replay },
+    { kind: "meal", job: "job-2", end, day: addDay(end, -5), waive: true, mode: replay },
+    pay, tax, lock, { ...book, from: "2026-12-21" },
+  ], { zone: "America/Los_Angeles" }),
+  "meal-or-wa": base([jobAt("OR", "20", "30"), { ...jobAt("WA", "20", "30", 2), worker: "sam" }], [
+    { kind: "punch", job: "job-1", end, day: addDay(end, -6), hours: 8, at: open, missedMeal: true },
+    { kind: "punch", job: "job-2", end, day: addDay(end, -6), hours: 8, missedMeal: true },
+    approved(["job-1", "job-2"]),
+    { kind: "no-meal-offer", job: "job-1", end, day: addDay(end, -6) },
+    { kind: "no-meal-offer", job: "job-2", end, day: addDay(end, -6) },
+    pay, { ...pay, client: "client-2" }, tax,
+  ], { zone: "America/Los_Angeles" }),
+  "give-back": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full),
+    { kind: "give-back", client: "client-1", end, worker: "pat", amount: "100.01", refused: "conflict" },
+    { kind: "give-back", client: "client-1", end, worker: "pat", amount: "30", mode: replay },
+    ...paidWeek(week2, full),
+    { kind: "give-back", client: "client-1", end, worker: "pat", amount: "70.01", refused: "conflict" },
+    ...paidWeek(week3, full),
+    { kind: "register", end: "2027-12-31", period: "year" },
+    { kind: "export", from: "2026-12-21", through: "2027-01-04", at: noon("2027-01-05") },
+  ], { workers: [{ id: "pat", employer: "firm", deduction: { installment: "100" } }] }),
+  "forgive": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), { kind: "paper-check", client: "client-1", end, worker: "pat", number: "101" },
+    record(weekdays([8, 8, 8, 8, 4]), { at: noon("2026-12-22") }), approved(),
+    { kind: "recover", client: "client-1", end, worker: "pat", limit: "60", mode: replay },
+    ...paidWeek(week2, full), { kind: "paper-check", client: "client-1", end: week2, worker: "pat", number: "102" },
+    { kind: "recover", client: "client-1", end, worker: "pat", choice: "waive", mode: replay, repeat: "conflict" },
+    ...paidWeek("2027-01-03", full),
+    { kind: "export", from: "2026-12-21", through: "2027-01-04", at: noon("2027-01-05") },
+  ]),
+  "books": base([jobAt("PA", "20", "30")], [
+    record(full), approved(),
+    { kind: "report", of: "unbilled", client: "client-1" }, { kind: "report", of: "payroll-clients", end },
+    { kind: "report", of: "ai-review", client: "client-1", end },
+    issue(),
+    { kind: "report", of: "unbilled", client: "client-1" }, { kind: "report", of: "po-usage", job: "job-1" },
+    { kind: "report", of: "invoice-pdf", invoice: "invoice" }, { kind: "report", of: "draft-invoice", invoice: "invoice" },
+    { ...pay, payDate: "2026-12-21" }, tax, lock, { kind: "report", of: "payroll-clients", end },
+    { kind: "paper-check", client: "client-1", end, worker: "pat", number: "201" },
+    { kind: "report", of: "payroll-clients", end }, { kind: "report", of: "hours", job: "job-1", end },
+    { kind: "report", of: "tax-owed", from: "2026-12-21", through: "2026-12-31" },
+    { kind: "credit", invoice: "invoice", as: "credit", amount: "150", mode: replay, at: noon("2026-12-22") },
+    { kind: "report", of: "credit-room", invoice: "invoice" },
+    { kind: "report", of: "payment-preview", client: "client-1", invoice: "invoice", amount: "1200" },
+    { kind: "report", of: "payment-preview", client: "client-1", invoice: "invoice", amount: "100" },
+    { kind: "report", of: "portal-invoices", client: "client-1", invoice: "invoice" },
+    { ...receipt, amount: "1113" }, { kind: "receipt", client: "client-1", as: "deposit", amount: "50" },
+    { kind: "report", of: "refund-room", client: "client-1" },
+    { kind: "report", of: "sales-tax", from: "2026-12-21", through: "2026-12-22", at: noon("2026-12-24") },
+    { kind: "report", of: "download-accounting", from: "2026-12-21", through: "2026-12-23" },
+  ], { employers: cedar, clients: [{ id: "client-1", tax: "6", split: true }] }),
+  "stubs": base([jobAt("PA", "20", "30")], [
+    { kind: "w4", job: "job-1", at: open }, { kind: "report", of: "w4-copy", job: "job-1" },
+    ...paidWeek(end, full), ...paidWeek(week2, full), { kind: "report", of: "stubs", job: "job-1" },
+  ]),
+  "same-number": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam", client: "client-1" }], [
+    record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]), { kind: "same-number", job: "job-2", other: "job-1", end },
+    { ...pay, payDate: "2026-12-21" }, tax, lock,
+  ]),
+  "release-billing": base([jobAt("PA", "20", "30")], [
+    record(full), { kind: "question", job: "job-1", end }, { kind: "release-billing", job: "job-1", end, mode: replay },
+    issue(), approved(), { ...pay, payDate: "2026-12-21" }, tax, lock, book,
+  ]),
+  "placement-fees": base([{ ...jobAt("PA", "20", "30"), convertFee: "3000" }], [
+    record(full), approved(), issue(),
+    { kind: "fee", client: "client-2", worker: "pat", amount: "5000", as: "direct", terms: "direct", mode: replay },
+    { kind: "convert", job: "job-1", as: "hired", mode: replay },
+    { ...receipt, client: "client-2", invoice: "direct", amount: "5300" },
+    { kind: "aging", day: "2026-12-23" }, book,
+  ], { clients: [{ id: "client-1" }, { id: "client-2", tax: "6" }] }),
+  "ach-retry": base([jobAt("PA", "20", "30")], [
+    record(full), approved(), { ...pay, payDate: "2026-12-23" }, tax, { ...lock, ach: true },
+    { kind: "ach-retry", client: "client-1", end },
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21" },
+  ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111" } }] }),
+  "ach-prenote": base([jobAt("PA", "20", "30")], [
+    record(full, { end: week0 }), { ...approved(), end: week0 }, { ...pay, end: week0, payDate: "2026-12-22" }, tax,
+    { ...lock, end: week0, ach: true },
+    { kind: "ach", client: "client-1", end: week0, payDate: "2026-12-22", prepared: "2026-12-21", prenote: true },
+    { kind: "paper-check", client: "client-1", end: week0, worker: "pat", number: "301" },
+    record(full, { at: noon("2026-12-23") }), approved(), { ...pay, payDate: "2026-12-24" }, tax,
+    { ...lock, ach: true }, { kind: "bank-wait", client: "client-1", end },
+    { kind: "paper-check", client: "client-1", end, worker: "pat", number: "302" },
+    record(full, { end: week2, at: noon("2026-12-28") }), { ...approved(), end: week2 }, { ...pay, end: week2, payDate: "2026-12-30" }, tax,
+    { ...lock, end: week2, ach: true },
+    { kind: "ach", client: "client-1", end: week2, payDate: "2026-12-30", prepared: "2026-12-28" },
+  ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111", untested: true } }] }),
+  "ach-return": base([jobAt("PA", "20", "30")], [
+    record(full), approved(), { ...pay, payDate: "2026-12-23" }, tax, { ...lock, ach: true },
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21", returned: true },
+    { kind: "ach-return-again", client: "client-1", end },
+    { kind: "report", of: "payroll-clients", end },
+    { kind: "paper-check", client: "client-1", end, worker: "pat", number: "303", mode: replay },
+    { kind: "report", of: "payroll-clients", end }, book,
+  ], { workers: [{ id: "pat", employer: "firm", bank: { account: "0001111" } }] }),
+  "opening": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], [
+    record(full, { end: week0, at: closes(week0) }), record(full, { end: week0, job: "job-2", at: closes(week0) }), { ...approved(["job-1", "job-2"]), end: week0 },
+    { kind: "opening", job: "job-1", day: week0, wages: "184100" },
+    { kind: "opening-compare", job: "job-1" },
+    { kind: "opening-release", job: "job-1", end: week0, covered: true },
+    { kind: "opening-release", job: "job-2", end: week0, mode: replay },
+    { kind: "compare-payroll", client: "client-2", end: week0, payDate: "2026-12-14" },
+    { ...pay, client: "client-2", end: week0, payDate: "2026-12-14" }, tax, { ...lock, client: "client-2", end: week0 },
+    { kind: "opening-review", job: "job-2", wages: "4000" },
+    record(full, { at: closes(end) }), record(full, { job: "job-2", at: closes(end) }), approved(["job-1", "job-2"]),
+    { ...pay, payDate: "2026-12-21" }, tax, { kind: "opening-tax", job: "job-1" },
+    { ...pay, client: "client-2", payDate: "2026-12-21" }, tax, { kind: "opening-tax", job: "job-2" },
+    lock, { ...lock, client: "client-2" },
+    { kind: "opening-correct", job: "job-1", wages: "184400", mode: replay },
+    record(full, { end: week2, at: closes(week2) }), { ...approved(), end: week2 }, { ...pay, end: week2, payDate: "2026-12-28" }, tax,
+    { kind: "opening-tax", job: "job-1" }, { ...lock, end: week2 },
+    { kind: "register", period: "quarter", end: "2026-12-31" }, { kind: "register", period: "year", end: "2026-12-31" },
+  ], { employers: cedar, start: "2026-12-07T11:00:00Z" }),
+  "workforce": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }, { ...jobAt("PA", "40", "60", 3), worker: "lee" }], [
+    { kind: "i9", job: "job-1" }, { kind: "i9-copy", job: "job-1" },
+    record(full), record(weekdays([4, 4]), { job: "job-2" }), record(full, { job: "job-3" }), approved(["job-1", "job-2", "job-3"]),
+    { ...pay, payDate: "2026-12-21" }, tax, lock,
+    { kind: "new-hire", from: "2026-10-01", through: "2026-10-31", state: "PA" }, { kind: "eeo", end },
+    { kind: "injury", job: "job-1", day: "2026-12-16", mode: replay },
+    record(full, { end: week2, at: closes(week2) }), { ...approved(), end: week2 }, { ...pay, end: week2, payDate: "2026-12-28" }, tax, { ...lock, end: week2 },
+    { kind: "end-early", job: "job-1", cause: "quit", mode: replay },
+    { kind: "unemployment", job: "job-1", from: "2026-10-01", through: "2026-12-27", mode: replay },
+    { kind: "unemployment", job: "job-1", from: "2026-10-01", through: "2026-12-31", mode: replay },
+  ], { employers: cedar, workers: [{ id: "pat", employer: "firm" }, { id: "sam", employer: "firm" }, { id: "lee", employer: "firm", contractor: true }] }),
+  "aca": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], [
+    ...Array.from({ length: 10 }, (_, i) => addDay("2026-10-25", 7 * i)).flatMap((week): Act[] => [
+      record(full, { end: week, at: closes(week) }), record(weekdays([8, 8, 8, 8, 6]), { end: week, job: "job-2", at: closes(week) }),
+      { ...approved(["job-1", "job-2"]), end: week }]),
+    { kind: "aca", month: "2027-02-01" },
+  ], { employers: cedar, start: "2026-10-20T11:00:00Z", tenure: 35 }),
+  "mocked-lanes": base([jobAt("PA", "20", "30")], [
+    record(full), approved(), issue(), { ...receipt, amount: "200" }, { kind: "finance", invoice: "invoice" },
+  ], { employers: cedar }),
+} satisfies Record<string, Workload>);
+
+/** The same firm, stopped at every point where money can move, for one kind of wrong caller. */
+const trespass = (kind: "refuse-roles" | "refuse-workspace", after: Act[] = []): Workload => {
+  const refuse = (ops: (typeof GUARDED)[number][], extra?: { client?: string; worker?: string; invoice?: string }): Act =>
+    ({ kind, client: "client-1", end, worker: "pat", ops, ...extra });
+  return base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], [
+    record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]),
+    refuse(["backoffice.issue_invoice", "backoffice.issue_paychecks", "backoffice.edit_payroll", "backoffice.adjust_sick_balance",
+      "backoffice.pay_run", "backoffice.sick_leave", "backoffice.hours", "backoffice.unemployment_claims"]),
+    issue(), refuse(["backoffice.issue_invoice#receipt", "backoffice.issue_invoice#writeoff", "backoffice.invoice_pdf",
+      "backoffice.preview_invoice_credit"], { invoice: "invoice" }),
+    { ...pay, payDate: "2026-12-23" }, { ...pay, client: "client-2", payDate: "2026-12-21" }, tax,
+    refuse(["backoffice.lock_paychecks", "backoffice.discard_paycheck"]),
+    { ...lock, ach: true }, { ...lock, client: "client-2" },
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21" },
+    refuse(["backoffice.void_paycheck", "backoffice.download_ach", "backoffice.mark_ach_sent", "backoffice.give_back_deduction",
+      "backoffice.pay_register", "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax"]),
+    { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21", sent: true }, refuse(["backoffice.reverse_payment"]),
+    refuse(["backoffice.mark_paycheck_paid_by_check"], { client: "client-2", worker: "sam" }),
+    { kind: "paper-check", client: "client-2", end, worker: "sam", number: "501" },
+    record(weekdays([8, 8, 8, 8, 4]), { job: "job-2", at: noon("2026-12-22") }), approved(["job-2"]),
+    refuse(["backoffice.resolve_overpayment"], { client: "client-2", worker: "sam" }),
+    // The firm's own admin can still make the same presses, and the books show only theirs.
+    { kind: "recover", client: "client-2", end, worker: "sam", choice: "waive" },
+    { kind: "give-back", client: "client-1", end, worker: "pat", amount: "30" }, ...after, book,
+  ], { employers: cedar, workers: [{ id: "pat", employer: "firm", deduction: { installment: "100" }, bank: { account: "0001111" } }, { id: "sam", employer: "firm" }] });
+};
+const STATES = [["CA", [10, 8, 8, 8, 8]], ["NY", [9, 9, 9, 9, 9]], ["CO", [13, 13, 13]], ["NV", [10, 4, 12, 12, 6]], ["AK", [10, 8, 8, 8, 8]],
+  ["PA", [9, 9, 9, 9, 9]], ["TX", [9, 9, 9, 9, 9]], ["WA", [9, 9, 9, 9, 9]]] as const;
+const nationwide = STATES.map(([state], i): Job => ({ ...jobAt(state, state === "NV" ? "16" : "25", state === "NV" ? "32" : "50", i + 1),
+  client: "client-1", worker: `worker-${state.toLowerCase()}` }));
+const everyone = nationwide.map((j) => j.id);
+const firstWeek = STATES.map(([, hours], i) => record(weekdays([...hours]), { job: `job-${i + 1}` }));
+Object.assign(golden, {
+  "guards-roles": trespass("refuse-roles"),
+  "guards-workspace": trespass("refuse-workspace", [{ kind: "refuse-links", invoice: "invoice", other: "client-2", job: "job-1", stranger: "job-2" }]),
+  "guards-states": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "40", "100", 2), worker: "sam", vendor: "vendor" }], [
+    { kind: "reject-hours", job: "job-1", end, hours: "-8", at: open }, { kind: "refuse-state", what: "unrecorded-hours", job: "job-1", end },
+    record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]),
+    { ...issue(), as: "stale", mode: "stale", expect: "conflict" }, issue(), { kind: "bill", client: "client-2", end, as: "theirs" },
+    { kind: "refuse-state", what: "credit-too-much", invoice: "invoice" }, { kind: "refuse-state", what: "writeoff-too-much", invoice: "invoice" },
+    { kind: "refuse-state", what: "issue-stale", client: "client-1", end }, { ...pay, payDate: "2026-12-21" }, tax,
+    { kind: "refuse-state", what: "lock-stale", client: "client-1", end }, lock,
+    { kind: "refuse-state", what: "discard-locked", client: "client-1", end, worker: "pat" }, { kind: "void", client: "client-1", end, worker: "pat" },
+    { kind: "refuse-state", what: "void-again", client: "client-1", end, worker: "pat" }, { kind: "refuse-state", what: "lock-again", client: "client-1", end, worker: "pat" },
+    { ...pay, payDate: "2026-12-21" }, tax, lock, { kind: "paper-check", client: "client-1", end, worker: "pat", number: "601" },
+    { kind: "refuse-state", what: "paid-again", client: "client-1", end, worker: "pat" },
+    receipt, reverse, { kind: "refuse-state", what: "receipt-again", receipt: "check" },
+    { kind: "receipt", client: "client-1", as: "deposit", amount: "50" }, { kind: "refuse-state", what: "refund-too-much", client: "client-1" },
+    { kind: "vendor", company: "vendor", invoice: "theirs", end, issue: true }, { kind: "receipt", client: "client-2", as: "paid", invoice: "theirs", amount: "4000" },
+    { kind: "vendor", company: "vendor", invoice: "theirs", end, pay: true }, { kind: "refuse-state", what: "vendor-again", client: "vendor", end }, book,
+  ], { clients: [{ id: "client-1" }, { id: "client-2" }, { id: "vendor", vendorTerms: 7 }] }),
+  "guards-weekly": base(nationwide, [
+    ...firstWeek, approved(everyone), issue(), { ...pay, payDate: "2026-12-21" }, tax, lock, { kind: "register", end: "2026-12-31", period: "year" }, book,
+  ]),
+  "guards-biweekly": base(nationwide, [
+    ...firstWeek, approved(everyone),
+    ...nationwide.map((j) => record(full, { job: j.id, end: week2, at: closes(week2) })), { ...approved(everyone), end: week2 },
+    { ...pay, end: week2, payDate: "2026-12-28" }, tax, { ...lock, end: week2 }, { kind: "register", end: "2026-12-31", period: "year" },
+  ], { biweeklyAnchor: week2 }),
+  "guards-frequency": base([jobAt("PA", "20", "30")], [{ kind: "refuse-frequency", anchor: week2 }]),
+} satisfies Record<string, Workload>);
 
 const realDates = () => {
   const now = new Date();
@@ -527,6 +822,8 @@ function quarter(seed: number): Workload {
       deduction: { installment: "50", annual: "125" } } : {}),
     ...(i === 2 ? { deduction: { installment: "100", cap: "250" } } : {}),
     ...(i === 6 ? { contractor: true } : {}),
+    ...(i === 9 ? { deduction: { installment: "25" } } : {}),
+    ...(i === 15 ? { sick: { place: "CA", opening: "3" } } : {}),
   }));
   const states = ["PA", "PA", "PA", "CA", "CO", "AK", "NY", "NV", "PA", "OH", "CA", "KY"] as const;
   const jobs = workers.map(({ id: worker }, i): Job => ({
@@ -611,7 +908,8 @@ function quarter(seed: number): Workload {
         { kind: "undo-receipt", receipt: "cash-trigger" },
         { kind: "vendor", company: "cash-vendor", invoice: "cash-clock-0", end },
         { kind: "vendor", company: "term-vendor", invoice: "terms-0", end, issue: true },
-        { kind: "fee", client: "bank", worker: "worker-2", amount: "600", as: "retained-search", mode: replay });
+        { kind: "fee", client: "bank", worker: "worker-2", amount: "600", as: "retained-search", mode: replay },
+        { kind: "fee", client: "bank", worker: "worker-5", amount: "900", as: "direct-hire", terms: "direct", mode: replay });
     }
     if (week === 1) acts.push(
       { kind: "receipt", client: "terms", as: "oldest", amount: "4022.72", oldest: true, mode: replay,
@@ -634,7 +932,8 @@ function quarter(seed: number): Workload {
     if (week === 3) acts.push({ kind: "vendor", company: "term-vendor", invoice: "terms-0",
       end: addDay(end, -21), pay: true, mode: replay });
     if (week === 9) acts.push({ kind: "i9", job: "worker-1-a", reverify: true });
-    if (week === 11) acts.push({ kind: "w4", job: "worker-1-a" });
+    if (week === 11) acts.push({ kind: "w4", job: "worker-1-a" },
+      { kind: "sick-adjust", worker: "worker-16", day: end, hours: "1", mode: replay });
     if (week % 2 === 1) {
       const payDate = addDay(close, 2);
       for (const client of payroll) acts.push({ kind: "pay", client, end, payDate, mode: replay });
@@ -653,6 +952,7 @@ function quarter(seed: number): Workload {
       if (week === 1) acts.push({ kind: "paper-check", client: "service", end, worker: "worker-1", number: "401",
         positivePay: true, mode: replay }, { kind: "certified", job: "worker-12-a", end },
         { kind: "wc", job: "worker-12-a", end }, { kind: "review-week", day: close, end, worker: "worker-1", client: "terms" });
+      if (week === 1) acts.push({ kind: "give-back", client: "office", end, worker: "worker-10", amount: "10", mode: replay });
       if (week === 3 || week === 5 || week === 9) acts.push({
         kind: "paper-check", client: "service", end, worker: "worker-1", number: `${402 + week}`, mode: replay,
       });
@@ -664,10 +964,16 @@ function quarter(seed: number): Workload {
       { kind: "export", from: "2026-10-01", through: "2026-12-31", at: noon("2027-01-01") },
       { kind: "register", end: "2026-12-31", period: "quarter" },
       { kind: "register", end: "2026-12-31", period: "year" },
+      { kind: "report", of: "tax-owed", from: "2026-10-01", through: "2026-12-31" },
+      { kind: "report", of: "sales-tax", from: "2026-10-01", through: "2026-12-31" },
+      { kind: "report", of: "download-accounting", from: "2026-10-01", through: "2026-12-31" },
+      { kind: "report", of: "unbilled", client: "trade" },
     );
   }
   acts.push({ kind: "w4", job: "worker-1-a", replacement: true, at: noon("2027-01-06") },
     { kind: "separate", job: "worker-13-a", day: "2027-01-06" },
+    { kind: "unemployment", job: "worker-13-a", from: "2026-07-01", through: "2026-12-31" },
+    { kind: "report", of: "stubs", job: "worker-10-a" },
     { kind: "void", client: "service", worker: "worker-1", end: "2026-12-20", mode: replay },
     { kind: "register", end: "2026-12-31", period: "year" },
     { kind: "pay", client: "service", end: "2026-12-20", payDate: "2027-01-07", mode: replay },
@@ -700,6 +1006,10 @@ const mutations = [
   ["contractor_multiple", "7", "I1"], ["double_pay", "1", "I6", "paid hours: "], ["lost_replay_guard", "1", "I10"],
   ["sales_tax_or_credit", "sales-credit", "I3"], ["year_rollover", "year-end", "I12"],
   ["settlement_underpayment", "year-end", "I5", "settled gross: "],
+  ["sick_leave_accrual_drop", "sick-ca", "I6", "sick leave bank"], ["meal_penalty_skip", "meal-ca", "I1", "gross quote: "],
+  ["placement_fee_drop", "placement-fees", "I8", "GL account Placement fees"], ["opening_ytd_drop", "opening", "I12", "stub YTD gross: "],
+  ["give_back_drop", "give-back", "I5", "net after mock tax"], ["overpayment_resolve_drop", "forgive", "I5", "off-payroll resolution"],
+  ["prenote_wait_skip", "ach-prenote", "I9", "no money goes to an account"], ["role_guard_drop", "guards-roles", "I14"],
 ] as const;
 
 export function plan(profile: string, seed: number, workers: number, weeks: number, which: string, self: boolean, custom?: unknown): Run[] {
@@ -710,12 +1020,13 @@ export function plan(profile: string, seed: number, workers: number, weeks: numb
     return { id, workload: decode(golden[id]) };
   };
   if (custom !== undefined) return [{ id: "custom", workload: decode(custom) }];
-  if (which !== "-") return [get(which)];
+  if (which !== "-") return [...new Set(which.split(","))].map(get);
   if (self) return [
     ...[...new Set(mutations.map(([, id]) => id))].map(get),
     ...mutations.map(([plant, id, target, targetCheck]): Run => ({ ...get(id), id: plant, plant, target, targetCheck, control: id })),
   ];
   if (profile === "quick") return [...Object.keys(golden).map(get), get("race")];
+  if (profile === "guards") return Object.keys(golden).filter((id) => id.startsWith("guards-")).map(get);
   if (profile === "quarter") return [{ id: `quarter-${seed}`, workload: decode(quarter(seed)) }];
   if (profile === "scale") return [{ id: `scale-${workers}x${weeks}`, workload: decode(scale(seed, workers, weeks)) }];
   return Array.from({ length: 4 }, (_, i): Run => ({

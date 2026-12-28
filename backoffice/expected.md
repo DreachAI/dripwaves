@@ -74,7 +74,59 @@ W-2 hourly nonexempt unless said, workweek starting Monday, pay rounded to the c
 | quarter tax hold (seed 1) | Two half-hours at $25 total **$25.00**. Mock withholding of $42.50 would overdraw the check; leave it unpayable, then discard it. | Mock fixture, not production tax |
 | quarter retrospective rate | After the invoice is issued, a revised rate starts on the first week's Wednesday. At 24 eligible hours, $62 instead of $60 adds **$48.00** to the trade invoice and leaves gross pay unchanged. | Dated fixture placement agreement |
 | quarter client statement | Two $4,000.00 invoices less $4,022.72 in cash leave **$3,977.28** due. The real saved draft attaches just the one open invoice; outbound delivery is not tested. | Fixture client A/R and oldest-first remittance |
+| quarter sick leave (seed 1) | worker-16, California, brings 3 h from the old provider. Thirteen weeks of 49 h and one of 40 h are 677 h; 677/30 = 22.566666. One hour is added after week 11 and two are used on Jan 3. 3 + 22.566666 + 1 − 2 = **24.566666** on the last quote. Hired Sep 28, so Jan 3 is after the 90th day. | [California Labor Code 246](https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=LAB&sectionNum=246) |
+| quarter give-back (seed 1) | worker-10 has $25.00 taken from each two-week check. $10.00 of the first is given back on the second check, whose net is $10.00 higher; seven checks then keep 7 × 25 − 10 = **165.00**. | Fixture deduction; the returned money was already taxed |
+| quarter direct hire (seed 1) | One $900.00 direct-hire fee to the bank client, no tax: Placement fees is credited 600.00 + 900.00 = **1,500.00** for the quarter. | Fixture fee agreements |
+| quarter unemployment (seed 1) | worker-13, separated Jan 6, base period Jul 1 to Dec 31: only wages on paychecks dated in the period count, so the check dated Jan 6 stays out. | Posted paychecks |
 | chaos scoped reissue | On the corrected OH line, three additional hours at $53 add **$159.00** and only that line's **$15.00** concession is reversed. Other workers' unchanged lines are not reversed. | Fixture split by document line; not a tolerance |
+
+## Leave, meals, give-backs, waivers and fees
+
+Written before the first run of each case. Mock tax is $42.50 per W-2 check throughout.
+
+| Case | Hand-worked results (USD unless noted) | Basis, 2026-12-28 |
+|---|---|---|
+| sick-ca | Opening bank 7 h. Week 1: 40 h earn 40/30 = 1.333333; bank **8.333333**. A +1 h adjustment on Tuesday of week 2. Week 2: 8 h sick on Monday and 32 h worked. 32 × 20 + 8 × 20 = **800.00**; bank 8.333333 + 1 − 8 + 1.066667 = **2.4**. A −10 h adjustment is refused. Week 3 asks for 8 h on Monday with 2.4 h in the bank: the leave is held, 32 h are paid, **640.00**, and the bank is **3.466666** (the exact 3.4666… cut to six places). Jury leave over two worked days is refused; over two free days it is saved. | [California Labor Code 246](https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=LAB&sectionNum=246): 1 hour per 30 worked, use from the 90th day |
+| sick-ny | A firm of 5–99, so at most 40 h used in a calendar year. Opening 48 h. Week 1: 40 h worked, **800.00**, bank **49.333333**. Week 2: five sick days, 40 h, **800.00**, bank **9.333333**. Week 3: 8 h more on Dec 28 would be 48 h in 2026: held; 16 h worked, **320.00**, bank **9.866666**. Week 4: 8 h on Jan 4 come out of the carried-over bank in a new year; 32 h worked, **800.00**, bank **2.933333**. | [New York Labor Law 196-b](https://www.nysenate.gov/legislation/laws/LAB/196-B) |
+| meal-ca | One employer. Monday 8 h at $20, Tuesday 8 h at $30, neither with a meal. Regular rate (160 + 240)/16 = **25.00**. Monday owes one meal hour and one rest hour; Tuesday's meal is confirmed, then withdrawn. 400 + 25 + 25 = **450.00**, still 16 worked hours. | [Labor Code 226.7](https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=LAB&sectionNum=226.7): one hour a day for meals and one for rest, at the regular rate (Ferra v. Loews, 2021) |
+| meal-or-wa | One 8 h day without a meal in each state at $20: **160.00**. Neither state has California's extra hour of premium pay, so the run must not offer one. Washington courts can award 30 more minutes for a missed meal; the product has no such item. That is a coverage gap, not a failed check. | [OAR 839-020-0050](https://secure.sos.state.or.us/oard/view.action?ruleNumber=839-020-0050): an interrupted meal is paid time; [WAC 296-126-092](https://app.leg.wa.gov/wac/default.aspx?cite=296-126-092) |
+| give-back | Each week 40 × 20 = 800.00 less a $100.00 deduction. Week 1 nets **657.50**. Returning $100.01 is refused; $30.00 is accepted. Week 2 nets 657.50 + 30 = **687.50** and its deductions total **70.00**. After that, $70.01 more is refused: only $70.00 is left. Week 3 nets **657.50**. Year net 2,002.50; Deductions credit 270.00. | Fixture deduction; the returned money was already taxed |
+| forgive | Week 1 is overpaid by $80.00 (40 h paid, 36 h worked). Week 2 recovers $60.00: 800 − 42.50 − 60 = **697.50**. $20.00 is left and is waived: left to recover **0.00**. Pressing the old offer again is refused. Week 3 is a full **757.50**. Wages in the ledger 800 + 740 + 800 = 2,340.00: a waiver posts nothing. | Fixture decision |
+| placement-fees | 40 × $30 = **1,200.00** of hours. Hiring the same worker away costs the client the agreed **3,000.00**. A direct hire costs another client $5,000.00 plus 6% tax, **5,300.00**, which it pays. A/R is 1,200 + 3,000 = 4,200.00 and Placement fees is credited 8,000.00. | Fixture fee agreements |
+
+## Billing reports, documents and stubs
+
+| Case | Hand-worked results (USD unless noted) | Basis, 2026-12-28 |
+|---|---|---|
+| books | 40 h at $30 plus 6% tax: 1,200.00 + 72.00 = **1,272.00**. Before billing the client has 40 h and 1,272.00 ready and is listed for payroll; after billing it has nothing unbilled and purchase order PO-job-1 has used **1,200.00**. The PDF and the client portal both say 1,272.00. Taxes owed on the locked check: 42.50 + 8.68 = **51.18**. A $150.00 credit takes back 9.00 of tax: 1,113.00 is open and 1,050.00 can still be credited. Paying $1,200.00 would leave **87.00** of credit. Sales tax report: sales 1,200.00 / 72.00, credits −150.00 / −9.00. After a 1,113.00 payment and a 50.00 deposit, 50.00 can be refunded. | Fixture client contract; [61 Pa. Code § 60.4](https://www.pacodeandbulletin.gov/Display/pacode?file=/secure/pacode/data/061/chapter60/s60.4.html) |
+| stubs | Two weeks of 40 h at $20. The worker's own page shows two stubs of **800.00 / 42.50 / 757.50**; year to date 800.00 then **1,600.00** gross and **1,515.00** net. The signed W-4 comes back as a PDF. | Mock tax |
+| release-billing | The client questions 40 h. Staff release the bill, not the pay: **1,200.00** is invoiced while pay stays pending. Approving afterwards pays **800.00**. | Fixture decision |
+| same-number | Two workers, 40 h at $20 each: 800.00 and 800.00. sam's Social Security number is saved as pat's: both are held, naming a duplicate number, and neither is quoted. sam's own number is saved again: nobody is held for it and both are paid **800.00**. | Fixture numbers; the product's own comparison runs |
+
+## Bank files, opening balances and workforce reports
+
+| Case | Hand-worked results (USD unless noted) | Basis, 2026-12-28 |
+|---|---|---|
+| ach-retry | PA, $20.00/h, 40 h: gross $800.00, net **$757.50** after the mocked $42.50. With no company name set there is no bank file, and a retry is refused until the setting is back. Then one file: $757.50, effective Dec 23. A second retry is refused. | Fixture bank settings |
+| ach-prenote | New account: a $0.00 test entry effective Dec 22. Three banking days later is **Dec 28**, because Dec 25 to 27 are not banking days. Dec 23 pays on paper. Dec 28 sends $757.50 effective Dec 30. | Nacha prenotification rule: three banking days |
+| ach-return | $757.50 comes back, is owed again, and the same entry cannot come back twice. One paper check for **$757.50** settles it. | Fixture bank return |
+| opening | Old provider, pat: gross $184,100.00, income tax $18,410.00, Social Security $11,414.20, Medicare $2,669.45, net **$151,606.35**. Filed Social Security: wages $184,100.00, tax $22,828.40. The first check here is asked for on top of $184,100.00, so $400.00 is left under the $184,500.00 cap; year to date $184,900.00. Corrected to $184,400.00 (net $151,853.40): $184,900.00 becomes $185,200.00, the next check is asked for on top of $185,200.00, and the year ends at **$186,000.00**. sam was left out of the file, is released and paid $800.00; a later file adds $4,000.00 (net $3,294.00): $800.00 becomes $4,800.00, then **$5,600.00**. Fourth-quarter register: gross **$191,600.00**, net **$158,177.40**. pat's week before the switch is never paid here. | 2026 Social Security wage base $184,500; fixture 10% income tax; PA unemployment 3.1% of $10,000 |
+| workforce | New-hire file: pat and sam, hired Oct 21; the 1099 worker is not in it. EEO-1: 2 employees, 1 contractor left out. Unemployment wages by pay date: **$800.00** through Dec 27 and **$1,600.00** through Dec 31. Last day worked Dec 25. | 42 USC 653a; fixture dates |
+| aca | Hired Sep 20, measured Oct 1 to Dec 31. Full time needs 3 × 130 = **390 h**. pat worked 400 h: full time. sam worked 380 h: not. | 26 CFR 54.4980H-3 |
+| mocked-lanes | Invoice $1,200.00 less $200.00 paid: the lender is asked for **$1,000.00**. The lender is a fake: `MOCKED (not proven)`. | None: provider mocked |
+
+## Guards: who may press, whose papers they are, and what cannot happen
+
+`./backoffice/run.sh --profile guards`. Every refused press must leave zero added, changed or deleted rows in every table.
+
+| Case | Hand-worked results (USD unless noted) | Basis, 2026-12-28 |
+|---|---|---|
+| guards-roles | A member, the same account saved with the unknown role recruiter, viewer or manager, the admin's API key, the admin's AI worker and Dreach support staff are refused at every point where money moves. drip-v2 has two roles, admin and member. Then the firm's admin makes the presses: $1,200.00 billed, wages 800 + 800 = **1,600.00**. | Fixture roles |
+| guards-workspace | An admin of a second workspace, with the same settings and the first workspace's real record IDs, is refused every write and sees no first-workspace ID or amount in any read. Another client's link, another workspace's link and a guessed link open nothing. | Fixture workspaces |
+| guards-states | −8 hours, unrecorded hours, a second void, discarding or relocking, paying a paid check or vendor bill again, returning a payment twice, and a refund, credit or write-off one cent too large are all refused. A/R ends at 1,200 + 4,000 − 4,000 − 50 = **1,150.00**. | Arithmetic |
+| guards-weekly | At $25: CA 1,075.00, NY 1,187.50, CO 1,012.50, AK 1,075.00, PA, TX and WA 1,187.50 each; NV at $16, 784.00. Total **8,696.50**. Billed at twice the pay rate: **17,393.00**. | State overtime rules below |
+| guards-biweekly | The same week, then 40 h each: 7 × 1,000 + 640 = 7,640.00 more. Total **16,336.50**. The long week is not averaged with the short one. | 29 CFR 778.104 |
+| guards-frequency | Semi-monthly pay is refused: drip-v2 pays weekly or every two weeks, one schedule for the whole workspace. | Product limit |
 
 The seeded schedule includes federal rates and state thresholds: [AK Stat. 23.10.060](https://www.akleg.gov/basis/statutes.asp#23.10.060),
 [Colorado COMPS orders](https://cdle.colorado.gov/dlss/comps-order), [Nevada NRS 608.018](https://www.leg.state.nv.us/nrs/nrs-608.html#NRS608Sec018),
@@ -89,6 +141,7 @@ Run from the `dripwaves` checkout:
 ./backoffice/run.sh --self-test
 ./backoffice/run.sh --profile quick
 ./backoffice/run.sh --profile quarter --seed 1
+./backoffice/run.sh --profile guards
 ./backoffice/run.sh --profile chaos --seed 101 --workers 25 --weeks 6
 ./backoffice/run.sh --profile scale --workers 3000 --weeks 1
 ./backoffice/run.sh --case ach-limit

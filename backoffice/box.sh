@@ -175,7 +175,7 @@ export -f run_job
 
 jobs=("$scratch"/*.job.json)
 shards=4
-if [[ $profile == scale || $case_id != - || ${#jobs[@]} == 1 ]]; then shards=1; fi
+if [[ $profile == scale || ${#jobs[@]} == 1 ]]; then shards=1; fi
 pids=()
 for ((shard=0; shard<shards; shard++)); do
   (

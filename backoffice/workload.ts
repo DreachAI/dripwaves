@@ -572,7 +572,8 @@ function quarter(seed: number): Workload {
       }
       const leave = i === 18 && week === 5 ? { date: end, hours: "2", origin: "prenatal" as const } :
         i === 15 && week === 13 ? { date: end, hours: "2", origin: "sick" as const } : undefined;
-      const days = i === 24 && (week === 8 || week === 9) ? weekdays([10, 10, 10, 10, 10]) :
+      const days = i === 16 && (week === 4 || week === 5) ? weekdays([0.5]) :
+        i === 24 && (week === 8 || week === 9) ? weekdays([10, 10, 10, 10, 10]) :
         leave && j.state === "CA" ? full : i === 0 ? weekdays([5, 5, 5, 5, 5]) : i === 2 ? weekdays([8, 8, 8, 8, 4]) :
         i === 42 ? weekdays([0, 0, 0, 0, 0, 8, 5]) : j.vendor ? full : j.unit === "day" || i === 8 ? weekdays([10, 10, 10, 10, 10]) :
           i === 11 ? weekdays([8, 8, 8, 8, 8, 2]) : j.state === "CA" && !j.exempt ? weekdays([13, 6, 6, 6, 6, 3, 9]) :
@@ -639,6 +640,7 @@ function quarter(seed: number): Workload {
         { kind: "pay", client: "service", end, payDate, mode: replay },
       );
       acts.push(tax);
+      if (week === 5) acts.push({ kind: "discard", client: "field", end, worker: "worker-17", mode: replay });
       for (const client of payroll) acts.push({ kind: "lock", client, end, ach: client === "bank" && week <= 7, mode: replay });
       if (week === 1 || week === 3 || week === 7) acts.push({
         kind: "ach", client: "bank", end, prepared: close, payDate,

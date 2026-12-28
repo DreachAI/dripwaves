@@ -71,6 +71,7 @@ W-2 hourly nonexempt unless said, workweek starting Monday, pay rounded to the c
 | quarter bonus (seed 1) | Two weeks at $21 and 50 hours each. The $200 nondiscretionary bonus is paid on the second week but adds $100/50 to each week's regular rate. Each week earns $1,050 straight + $115 premium, and the bonus is posted once: **$2,530.00** on the biweekly check. | [29 CFR 778.209](https://www.ecfr.gov/current/title-29/section-778.209) |
 | quarter CA meal (seed 1) | Eight worked hours at $24 with no meal + one confirmed hour at $24 = **$216.00** in that workweek, still only eight worked hours. | California meal-period FAQ above |
 | quarter recovery (seed 1) | Three $28 corrections to already paid work. Payroll takes at most $20 of the first debt per check; the second is recorded as outside cash, not a change to taxable wages; the third is waived. | Fixture rate and recorded recovery choices |
+| quarter tax hold (seed 1) | Two half-hours at $25 total **$25.00**. Mock withholding of $42.50 would overdraw the check; leave it unpayable, then discard it. | Mock fixture, not production tax |
 | chaos scoped reissue | On the corrected OH line, three additional hours at $53 add **$159.00** and only that line's **$15.00** concession is reversed. Other workers' unchanged lines are not reversed. | Fixture split by document line; not a tolerance |
 
 The seeded schedule includes federal rates and state thresholds: [AK Stat. 23.10.060](https://www.akleg.gov/basis/statutes.asp#23.10.060),

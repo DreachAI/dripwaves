@@ -89,7 +89,9 @@ export const WORKLOAD_SCHEMA = z.toJSONSchema(workload);
 export type Workload = z.infer<typeof workload>;
 export type Act = z.infer<typeof acts>;
 export type Job = z.infer<typeof job>;
-export interface Run { id: string; workload: Workload; plant?: string; target?: string; control?: string; generated?: true }
+export interface Run {
+  id: string; workload: Workload; plant?: string; target?: string; targetCheck?: string; control?: string; generated?: true;
+}
 
 export function decode(value: unknown): Workload {
   const w = workload.parse(value);
@@ -695,8 +697,9 @@ const mutations = [
   ["gl_noncash_settlement", "noncash", "I8"], ["gl_reversal_side", "sales-credit", "I8"],
   ["ach_banking_day", "ach", "I9"], ["vendor_due_date", "vendor", "I7"],
   ["payment_reversal_sign", "receipt-reversal", "I4"], ["deduction_cap", "deduction", "I5"],
-  ["contractor_multiple", "7", "I1"], ["double_pay", "1", "I6"], ["lost_replay_guard", "1", "I10"],
+  ["contractor_multiple", "7", "I1"], ["double_pay", "1", "I6", "paid hours: "], ["lost_replay_guard", "1", "I10"],
   ["sales_tax_or_credit", "sales-credit", "I3"], ["year_rollover", "year-end", "I12"],
+  ["settlement_underpayment", "year-end", "I5", "settled gross: "],
 ] as const;
 
 export function plan(profile: string, seed: number, workers: number, weeks: number, which: string, self: boolean, custom?: unknown): Run[] {
@@ -710,7 +713,7 @@ export function plan(profile: string, seed: number, workers: number, weeks: numb
   if (which !== "-") return [get(which)];
   if (self) return [
     ...[...new Set(mutations.map(([, id]) => id))].map(get),
-    ...mutations.map(([plant, id, target]): Run => ({ ...get(id), id: plant, plant, target, control: id })),
+    ...mutations.map(([plant, id, target, targetCheck]): Run => ({ ...get(id), id: plant, plant, target, targetCheck, control: id })),
   ];
   if (profile === "quick") return [...Object.keys(golden).map(get), get("race")];
   if (profile === "quarter") return [{ id: `quarter-${seed}`, workload: decode(quarter(seed)) }];

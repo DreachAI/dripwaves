@@ -1,7 +1,9 @@
 /** Books derived from declared work and money movements, never from the product's calculation helpers. */
 export const MOCKS = "Vertex payroll tax: MOCKED (not proven). ADP filings: MOCKED (not proven).";
 export type Invariant = `I${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13}`;
-export interface Finding { invariant: Invariant; check: string; expected: unknown; actual: unknown; step?: number; exact?: string }
+export interface Finding {
+  invariant: Invariant; check: string; expected: unknown; actual: unknown; step?: number; exact?: string; source?: "operation";
+}
 export type Coverage = "PROVEN" | "EXERCISED_ONLY" | "EXPECTED_REFUSAL" | "MOCKED (not proven)"
   | "NOT_IMPLEMENTED" | "NOT_RUN" | "FAIL";
 

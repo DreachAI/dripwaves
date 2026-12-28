@@ -124,9 +124,9 @@ interface Sheet {
   leave?: { amount: bigint; hours: string; origin: "sick" | "prenatal" };
 }
 interface Check {
-  id: string; worker: string; client: string; end: string; payDate: string; gross: bigint; hours: O.Q;
-  net: bigint; withheld: bigint; recovery: bigint; held: boolean; taxed?: boolean; locked?: boolean; voided?: boolean;
-  postedGross: bigint; settledNet?: bigint; reimburse: bigint;
+  id: string; worker: string; client: string; end: string; payDate: string; hours: O.Q;
+  readonly draftGross: bigint; readonly gross: bigint; readonly net: bigint;
+  withheld: bigint; recovery: bigint; held: boolean; taxed?: boolean; locked?: boolean; voided?: boolean; reimburse: bigint;
 }
 interface Bill {
   id: string; client: string; end: string; subtotal: bigint; tax: bigint; amounts: O.ArMovement[];
@@ -246,15 +246,21 @@ class Simulation {
     for (const key of proved) this.mark(key, ok ? "PROVEN" : "FAIL");
     return ok;
   }
+  operationFault(kind: Act["kind"], error: ProductFault) {
+    this.findings.push({ source: "operation", invariant: actInvariant[kind], check: `${kind}: unexpected refusal or crash`,
+      expected: "expected operation to complete", actual: error.message, step: this.step });
+  }
   gross(check: string, exact: O.Q, ceiling: bigint | null, actual: bigint | null, key: string) {
-    if (actual !== null && O.ceilingOnly(exact, ceiling, actual)) {
+    const cents = O.cents(exact);
+    if (ceiling !== null && actual !== null && O.ceilingOnly(exact, ceiling, actual)) {
       this.checked.I1 = (this.checked.I1 ?? 0) + 1;
       this.ceilings.push({ invariant: "I1", check, exact: `${exact[0]}/${exact[1]}`,
-        expected: fixed(O.cents(exact)), actual: fixed(actual), deltaCents: Number(actual - O.cents(exact)), step: this.step });
-      return;
+        expected: fixed(cents), actual: fixed(actual), deltaCents: Number(actual - cents), step: this.step });
+      return ceiling;
     }
-    if (!this.check("I1", check, fixed(O.cents(exact)), actual === null ? null : fixed(actual), key))
+    if (!this.check("I1", check, fixed(cents), actual === null ? null : fixed(actual), key))
       this.findings.at(-1)!.exact = `${exact[0]}/${exact[1]}`;
+    return cents;
   }
   async timed<T>(key: string, work: () => Promise<T>): Promise<T> {
     const before = this.queryCount, start = performance.now();
@@ -643,7 +649,7 @@ class Simulation {
           for (const s of sheets.slice(i, i + 50)) s.approved = true;
         } catch (error) {
           if (!(error instanceof ProductFault)) throw error;
-          this.check("I6", "approve: unexpected refusal or crash", "expected operation to complete", error.message);
+          this.operationFault("approve", error);
         }
       }
     }
@@ -1220,7 +1226,7 @@ class Simulation {
       const jobs = (this.jobsByWorker.get(worker.id) ?? []).filter((j) => !j.vendor);
       const pieces = this.pieces(worker, a.end);
       const paid = (this.checksByWorker.get(worker.id) ?? []).filter((p) => p.end === a.end && !p.voided);
-      const alreadyPaid = paid.reduce((sum, p) => sum + p.postedGross + p.recovery, 0n);
+      const alreadyPaid = paid.reduce((sum, p) => sum + p.draftGross, 0n);
       const exact = O.minus(O.sum(pieces.map((p) => p.exact)), O.q(fixed(alreadyPaid)));
       const gross = O.cents(exact);
       const ceiling = pieces.every((p) => p.ceiling !== null)
@@ -1232,7 +1238,7 @@ class Simulation {
       const recovery = decision && decision.sourceEnd < a.end && O.quarterOf(decision.sourcePayDate) === O.quarterOf(payDate) &&
         O.quarterOf(payDate) === O.quarterOf(this.today())
         ? O.recoverable(gross, hours, decision.limit, decision.balance) : 0n;
-      return gross > 0n ? [{ worker, gross, exact, ceiling, hours, reimburse, classified: plain ? pieces[0] : undefined, decision, recovery }] : [];
+      return gross > 0n ? [{ worker, exact, ceiling, hours, reimburse, classified: plain ? pieces[0] : undefined, decision, recovery }] : [];
     });
     this.check("I1", "worker count in pay quote", due.length, run.checks.length, opKey(op.name));
     const quoted = new Map(run.checks.map((p) => [p.personId, p]));
@@ -1277,7 +1283,7 @@ class Simulation {
     const savedByPerson = new Map(saved.map((r) => [r.person, r]));
     for (const p of due) {
       const row = savedByPerson.get(this.people.get(p.worker.id)!);
-      this.gross(`saved gross: ${p.worker.id}`, p.exact, p.ceiling, row ? O.cents(row.gross) : null, payId);
+      const draftGross = this.gross(`saved gross: ${p.worker.id}`, p.exact, p.ceiling, row ? O.cents(row.gross) : null, payId);
       if (!row) continue;
       const { decision, recovery } = p;
       if (decision) decision.balance -= recovery;
@@ -1289,12 +1295,12 @@ class Simulation {
       const prior = (this.checksByWorker.get(p.worker.id) ?? []).filter((c) => !c.voided);
       const taken = (rows: Check[]) => rows.reduce((n, c) => n + c.withheld, 0n);
       const d = p.worker.deduction;
-      const net = O.netPay(p.gross, p.worker.contractor ? 0n : MOCK_TAX, d ? [{
+      const net = O.netPay(draftGross, p.worker.contractor ? 0n : MOCK_TAX, d ? [{
         installment: O.cents(d.installment), cap: d.cap ? O.cents(d.cap) : undefined, taken: taken(prior),
         annualCap: d.annual ? O.cents(d.annual) : undefined, takenThisYear: taken(prior.filter((c) => c.payDate.slice(0, 4) === payDate.slice(0, 4))),
       }] : [], recovery);
       const check = { id: row.id, worker: p.worker.id, client: a.client, end: a.end, payDate,
-        gross: p.gross - recovery, postedGross: O.cents(row.gross), hours: p.hours, reimburse: p.reimburse,
+        draftGross, gross: draftGross - recovery, hours: p.hours, reimburse: p.reimburse,
         net: net.net, withheld: net.holds[0] ?? 0n, recovery, held: net.held };
       this.checks.push(check);
       this.checksById.set(check.id, check);
@@ -1320,7 +1326,7 @@ class Simulation {
       const [job] = await this.w.admin<{ due_at: Date }[]>`select due_at from run where kind = 'pay_tax'`;
       this.check("I5", "Vertex retry delay (mock)", 1800, job ? (job.due_at.getTime() - this.w.clock.now().getTime()) / 1000 : null);
     }
-    const pending = this.checks.filter((c) => !c.voided && !c.taxed && !c.settledNet);
+    const pending = this.checks.filter((c) => !c.voided && !c.taxed);
     const saved = await this.w.admin<{ id: string; net: string | null; gross: string; taxed: boolean; deductions: string; recovery: string }[]>`
       select id::text, net::text, gross::text, coalesce(jsonb_typeof(data->'taxes') = 'array', false) as taxed,
         coalesce((select sum((d->>'amount_usd')::numeric) from jsonb_array_elements(coalesce(data->'deductions','[]')) d), 0)::text as deductions,
@@ -1334,26 +1340,24 @@ class Simulation {
         this.check("I5", "check pending before mock retry", false, row.taxed);
         continue;
       }
-      if (!x.taxed) {
-        if (x.held) {
-          const [hold] = await this.w.admin<{ text: string }[]>`select data::text as text from run
-            where kind = 'pay_tax' and data::text like ${`%${x.id}%`} order by id desc limit 1`;
-          this.check("I5", `negative-net check held: ${x.worker}`, [false, true],
-            [row.taxed, /exceeds wages|too little pay/i.test(hold?.text ?? "")], opKey("run.pay_tax", "routes"));
-          continue;
-        }
-        x.taxed = row.taxed;
-        this.check("I5", `mock tax settlement saved: ${x.worker}`, true, row.taxed);
-        const expectedNet = O.cents(row.gross) - (contractor ? 0n : MOCK_TAX) - x.withheld;
-        x.postedGross = O.cents(row.gross);
-        x.settledNet = row.net === null ? undefined : O.cents(row.net);
-        this.check("I5", `net after mock tax and capped deductions: ${x.worker}`, [fixed(expectedNet), fixed(x.withheld)],
-          [row.net === null ? null : fixed(O.cents(row.net)), fixed(O.cents(row.deductions))],
-          ...(calls ? [opKey("run.pay_tax", "routes")] : []));
-        if (x.recovery) this.check("I5", `recovery in settled earnings and net: ${x.worker}`,
-          [fixed(-x.recovery), fixed(x.gross), fixed(x.net)], [fixed(O.cents(row.recovery)), fixed(O.cents(row.gross)), row.net],
-          opKey(bo["backoffice.resolve_overpayment"].name));
+      const route = opKey("run.pay_tax", "routes");
+      if (x.held) {
+        const [hold] = await this.w.admin<{ text: string }[]>`select data::text as text from run
+          where kind = 'pay_tax' and data::text like ${`%${x.id}%`} order by id desc limit 1`;
+        this.check("I5", `negative-net check held: ${x.worker}`, [false, true],
+          [row.taxed, /exceeds wages|too little pay/i.test(hold?.text ?? "")], route);
+        continue;
       }
+      const grossOK = this.check("I5", `settled gross: ${x.worker}`, fixed(x.gross), fixed(O.cents(row.gross)));
+      const savedOK = this.check("I5", `mock tax settlement saved: ${x.worker}`, true, row.taxed);
+      const netOK = this.check("I5", `net after mock tax and capped deductions: ${x.worker}`, [fixed(x.net), fixed(x.withheld)],
+        [row.net === null ? null : fixed(O.cents(row.net)), fixed(O.cents(row.deductions))]);
+      const recoveryOK = !x.recovery || this.check("I5", `recovery in settled earnings and net: ${x.worker}`,
+        [fixed(-x.recovery), fixed(x.gross), fixed(x.net)], [fixed(O.cents(row.recovery)), fixed(O.cents(row.gross)), row.net],
+        opKey(bo["backoffice.resolve_overpayment"].name));
+      const reconciled = grossOK && savedOK && netOK && recoveryOK;
+      if (!reconciled || calls) this.mark(route, reconciled ? "PROVEN" : "FAIL");
+      x.taxed = row.taxed;
       if (contractor && this.workload.workers.every((p) => p.contractor))
         this.check("I5", "1099 does not call W-2 tax", 0, calls);
     }
@@ -1401,16 +1405,13 @@ class Simulation {
     const contractor = !!this.person(c.worker).contractor;
     const employeeTax = contractor ? 0n : MOCK_TAX, employerTax = contractor ? 0n : MOCK_EMPLOYER_TAX;
     for (const [account, delta] of [
-      [contractor ? "Contractors" : "Wages", c.postedGross - c.reimburse], ["Reimbursements", c.reimburse],
+      [contractor ? "Contractors" : "Wages", c.gross - c.reimburse], ["Reimbursements", c.reimburse],
       ["Employer tax", employerTax], ["Payroll tax", -(employeeTax + employerTax)],
-      ["Deductions", -c.withheld], ["Net pay", -(c.settledNet ?? c.net)],
+      ["Deductions", -c.withheld], ["Net pay", -c.net],
     ] as const) this.postings.push({ day, account, delta: sign * delta });
   }
   registerModel(checks: readonly Check[], day: string, period: "quarter" | "year" | "ytd", firm?: string) {
-    // I1 already compared each earning to the independent exact rational.
-    // Registers and bank files must conserve the posted documents, regardless
-    // of how the underlying gross compared to that model.
-    const expected = O.payDateTotals(checks.map((c) => ({ ...c, gross: c.postedGross, net: c.settledNet ?? c.net })), day, period);
+    const expected = O.payDateTotals(checks, day, period);
     const people = firm === undefined ? new Set(checks.map((c) => c.worker)) :
       [...this.openings.keys()].filter((worker) => this.person(worker).employer === firm);
     for (const worker of people) {
@@ -1452,7 +1453,7 @@ class Simulation {
       const bank = this.person(c.worker).bank;
       if (!bank) return [];
       const split = bank.split ? O.cents(bank.split) : 0n;
-      return [`${bank.account}:${fixed((c.settledNet ?? c.net) - split)}`, ...(split ? [`0002222:${fixed(split)}`] : [])];
+      return [`${bank.account}:${fixed(c.net - split)}`, ...(split ? [`0002222:${fixed(split)}`] : [])];
     });
     if (a.prenote) {
       this.check("I9", "prenote amounts and accounts",
@@ -1575,11 +1576,11 @@ class Simulation {
             payDate: a.payDate }, "redated", a.mode);
           const [saved] = await this.w.admin<{ gross: string; day: string }[]>`select gross::text, pay_date::text as day
             from paycheck where id = any(${result.paycheckIds}::uuid[])`;
-          this.check("I12", "redate keeps gross and moves pay date", [{ gross: fixed(check.postedGross), day: a.payDate }],
+          this.check("I12", "redate keeps gross and moves pay date", [{ gross: fixed(check.draftGross), day: a.payDate }],
             saved ? [saved] : [], opKey(op.name));
           check.voided = true;
           if (result.paycheckIds.length === 1) {
-            const replacement = { ...check, id: result.paycheckIds[0]!, payDate: a.payDate, voided: false, taxed: false, settledNet: undefined };
+            const replacement = { ...check, id: result.paycheckIds[0]!, payDate: a.payDate, voided: false, taxed: false };
             this.checks.push(replacement);
             this.checksById.set(replacement.id, replacement);
             addTo(this.checksByWorker, a.worker, replacement);
@@ -1604,11 +1605,11 @@ class Simulation {
         await this.plan(op, { ...this.payTarget(a.client, a.end), paycheckIds: [check.id],
           checkNumber: a.number, changeId: this.press() }, "marked", a.mode);
         const [row] = await this.w.admin<{ amount: string }[]>`select sum(amount)::text as amount from payment where paycheck_id = ${check.id}::uuid`;
-        this.check("I5", "paper payment equals locked net", fixed(check.settledNet ?? check.net), row?.amount ?? null, opKey(op.name));
+        this.check("I5", "paper payment equals locked net", fixed(check.net), row?.amount ?? null, opKey(op.name));
         if (a.positivePay) {
           const exportOp = bo["backoffice.download_positive_pay"];
           const { rows } = await this.plan(exportOp, this.payTarget(a.client, a.end), "ready");
-          this.check("I5", "positive-pay row", [a.number, check.payDate, check.worker, fixed(check.settledNet ?? check.net), "Issued"],
+          this.check("I5", "positive-pay row", [a.number, check.payDate, check.worker, fixed(check.net), "Issued"],
             rows.find((v) => v[0] === a.number), opKey(exportOp.name));
         }
         break;
@@ -1619,7 +1620,7 @@ class Simulation {
         const paid = this.checks.findLast((c) => c.worker === a.worker && c.end === a.end && c.locked && !c.voided);
         if (!paid) { this.blockedActs.push({ step: this.step, cause: "no paid source check" }); break; }
         const person = this.person(a.worker);
-        const amount = paid.gross + paid.recovery - O.cents(O.sum(this.pieces(person, a.end).map((w) => w.exact)));
+        const amount = paid.draftGross - O.cents(O.sum(this.pieces(person, a.end).map((w) => w.exact)));
         const personId = this.people.get(a.worker);
         const offer = run.overpayments.find((p) => p.personId === personId);
         this.check("I5", "overpaid source week offers recovery, not a second paycheck", [false, fixed(amount)],
@@ -1655,7 +1656,7 @@ class Simulation {
         if (decision) decision.balance += check.recovery;
         const reversals = await this.w.admin<{ gross: string; net: string }[]>`
           select gross::text, net::text from paycheck where status = 'reversal' and data->>'voids_id' = ${check.id}`;
-        this.check("I6", "void offsets prior gross and net exactly once", [[fixed(-check.postedGross), fixed(-(check.settledNet ?? check.net))]],
+        this.check("I6", "void offsets prior gross and net exactly once", [[fixed(-check.gross), fixed(-check.net)]],
           reversals.map(({ gross, net }) => [fixed(O.cents(gross)), fixed(O.cents(net))]), opKey(bo["backoffice.void_paycheck"].name));
         break;
       }
@@ -1682,8 +1683,7 @@ class Simulation {
         const check = this.checks.findLast((c) => c.worker === job.worker && c.end === a.end && !c.voided);
         if (!check) { this.blockedActs.push({ step: this.step, cause: "no certified paycheck" }); break; }
         const earned = O.payroll(work, a.end).gross;
-        const share = O.cents(O.by(O.q(fixed(check.postedGross - (check.settledNet ?? check.net))),
-          O.divided(O.q(earned), O.q(check.postedGross))));
+        const share = O.cents(O.by(O.q(fixed(check.gross - check.net)), O.divided(O.q(earned), O.q(check.gross))));
         const expected = O.wh347(work, a.end, earned, 0n, share);
         if (row.view !== "certified") throw new Error("Expected certified payroll");
         const [, ...details] = O.parseCsv(csvText(row.csv));
@@ -1715,7 +1715,7 @@ test(job.id, async () => {
       try { await sim.run(action); }
       catch (e) {
         if (!(e instanceof ProductFault)) throw e;
-        sim.check(actInvariant[action.kind], `${action.kind}: unexpected refusal or crash`, "expected operation to complete", e.message);
+        sim.operationFault(action.kind, e);
       }
     }
   } catch (e) {

@@ -47,10 +47,17 @@ const plants: Record<string, readonly [file: string, from: string, to: string]> 
     "? straightLines(card.lines)",
     "? card.lines",
   ],
+  // Leave the unique pay anchor alone; an adjustment can commit the same work again.
   double_pay: [
+    "backoffice/ops/issuePaychecks.ts",
+    "await insertPaycheckLines(db, batch.weekEnding, lineRecords);",
+    `await insertPaycheckLines(db, batch.weekEnding, lineRecords.flatMap((line) =>
+      WORKED_PAY_KINDS.has(line.code) ? [line, { ...line, kind: "adjustment" }] : [line]));`,
+  ],
+  settlement_underpayment: [
     "backoffice/store/paycheck.ts",
-    "kind text, code text, amount numeric, week_ending date, data jsonb)\n    returning id",
-    "kind text, code text, amount numeric, week_ending date, data jsonb)\n    cross join (values (0), (1)) as duplicate(copy)\n    returning id",
+    "set net = u.net,\n      gross = a.gross + u.gross_delta,",
+    "set net = u.net - 10,\n      gross = a.gross + u.gross_delta - 10,",
   ],
   lost_replay_guard: [
     "backoffice/ops/issuePaychecks.ts",

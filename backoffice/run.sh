@@ -131,8 +131,10 @@ for r in results:
         errors.append("{}: {}".format(name, error or "unclassified coverage"))
     if plant:
         control = by_id.get(r.get("control"), {})
-        killed = status == "fail" and control.get("status") == "pass" and r.get("mutationApplied") and any(
-            f["invariant"] == r["target"] for f in findings)
+        killed = (status == "fail" and control.get("status") == "pass"
+                  and control.get("workload") == r["workload"] and r.get("mutationApplied") and any(
+                      f.get("source") != "operation" and f["invariant"] == r["target"]
+                      and f["check"].startswith(r.get("targetCheck", "")) for f in findings))
         mutation.append({"plant": plant, "expected": r["target"], "killed": bool(killed),
                          "control": control.get("status", "missing")})
         lines.append(f"- Mutation {plant}: " + ("killed" if killed else "survived or wrong invariant"))

@@ -1,5 +1,10 @@
 # Slices 5–6: Back-office simulation and chaos campaign
 
+Review correction: the historical `13/13` figures below include a false `double_pay` kill. That plant hit
+PostgreSQL `23505` before any duplicate earnings committed, so the historical runs proved only 12 of those
+13 kills. The original raw evidence is unchanged. The repaired self-test requires an I6 finding on committed
+duplicate hours and adds a separate I5 settlement-underpayment plant; operation refusals cannot count as kills.
+
 - Simulation code: `4f59631be9a9eef62629dffcf5482e02088ea687` in `DreachAI/dripwaves`.
 - `drip-v2 origin/main` at campaign start: `ab200122677c60def99f3f83b932fc57c3a69042`; selected through a private mirror. The source checkout was not changed.
 - AWS Testbox ran the commands in the order below; the scale ladder is one phase with three commands. This table is the first full campaign, not a blend of outcomes across revisions.

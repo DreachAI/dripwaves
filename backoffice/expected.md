@@ -1,7 +1,7 @@
 # Expected results, worked by hand
 
 Written before the first run. Never change a number to match output: a mismatch is a finding.
-Not reviewed by a payroll expert. Payroll tax is faked, so nothing here proves a tax amount.
+Not reviewed by a payroll expert. **Vertex payroll tax: MOCKED (not proven). ADP filings: MOCKED (not proven).**
 
 **Case 1, and the receipts of case 8.** One hourly W-2 worker in Pennsylvania, one employer, one client. Five days of 9 hours worked, meal breaks excluded: 45 hours. No other pay.
 
@@ -20,7 +20,7 @@ Not reviewed by a payroll expert. Payroll tax is faked, so nothing here proves a
 - **Replays.** Sending any press again changes nothing: one paycheck, one invoice, one receipt.
 - **Accounting export.** Covers the invoice day through the receipt day. Each entry balances. Invoice: receivable debit and revenue credit of $1,800.00 and of $337.50. Receipt, one day later: cash debit and receivable credit of $1,000.00. Receivable is left at $2,137.50 − $1,000.00 = $1,137.50, the amount owed.
 - **Tax retry.** The tax provider answers "busy, retry after 1800 seconds" ([RFC 9110, 10.2.3](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3)). Calls made so far: 1 at once, 1 after 29 minutes, 2 after 30 minutes, 2 a day later. The check is pending until the second call and taxed after it.
-- **Reversal.** drip-v2 has no operation that reverses a receipt, so this case is reported as blocked, never as passed.
+- **Reversal (`receipt-reversal`).** The original receipt and its allocation stay in the books; the undo adds −$1,000.00 to each. A/R comes back to $2,137.50 and client cash returns to $0.00. The current native operation is a `backoffice.issue_invoice` press with `paymentId`, not a negative receipt and not the payroll return operation. Checked against the input contract on 2026-12-28.
 
 ## Cases 2 to 7 and 9
 
@@ -40,3 +40,55 @@ W-2 hourly nonexempt unless said, workweek starting Monday, pay rounded to the c
 - **Corrected 2026-12-26.** Case 4 said B 15×45 + 5×67.50 = 1012.50 until this date. That wrongly assumed the contract bills a client for overtime that exists only because the worker also worked for another client. The firm absorbs it, and each client pays overtime only on its own hours: Michael's decision of 2026-11-27 in Linear DRPAPP-4227 (asked about California) and DRPAPP-3573 (the 40 hour week in general). The [American Staffing Association model contract](https://americanstaffing.net/wp-content/uploads/2016/03/asa-model-staffing-agreement-aca-new-update.docx), paragraph 4, agrees: premium rates only when the work for that client, "viewed by itself, would legally require premium pay".
 - **Federal**, read 2026-12-26: [29 CFR 778.107](https://www.ecfr.gov/current/title-29/section-778.107) (1.5 times the regular rate), [778.115](https://www.ecfr.gov/current/title-29/section-778.115) (two rates: weighted average), [778.208](https://www.ecfr.gov/current/title-29/section-778.208) and [778.209](https://www.ecfr.gov/current/title-29/section-778.209) (a bonus joins the week's earnings before dividing by hours).
 - **California**, read 2026-12-26: [Labor Commissioner's overtime FAQ](https://www.dir.ca.gov/dlse/FAQ_Overtime.htm) (over 8 and 12 hours, seventh day), stating Labor Code 510, whose own page refused our reader; [meal period FAQ](https://www.dir.ca.gov/dlse/FAQ_MealPeriods.htm) (Labor Code 512). A 30 minute meal starts after 4 hours of work, and on the 13 hour day a second after 8, so no meal premium is owed.
+
+## Additional declarative fixtures
+
+| Case | Hand-worked results (USD unless noted) | Basis, 2026-12-28 |
+|---|---|---|
+| 9a | 40 × ($20 + $5) = **1,000.00** paid; 40 × ($45 + $5) = **2,000.00** billed. A later $2 job default does not reprice historical placement terms. | [29 CFR 778.109](https://www.ecfr.gov/current/title-29/section-778.109); fixture placement agreement |
+| 9b | 40 × ($20 + $2) = **880.00** paid; 40 × ($45 + $2) = **1,880.00** billed. A later $5 default does not apply retroactively. | Same |
+| 9c | Save the 40 hours before changing the job default; the control remains **1,000.00 / 2,000.00**. | Same |
+| pa-oh | 8 PA and 8 OH hours at $50 on either side of a dated site move. Two $400.00 state-attributed lines, two journals, total AR debit and revenue credit each **800.00**. | Fixture site dates and client contract; accrual double-entry |
+| sales-credit | 25 × $40 = 1,000.00; employee cost 25 × $28 = 700.00; 6% × 300.00 = **18.00** tax. A $150 concession reverses **2.70** tax, totaling **−152.70**. At 24 hours the corrected bill is **977.28** including 17.28 tax; the remaining 865.30 is reversed and the net reissue is **111.98**. | [61 Pa. Code § 60.4](https://www.pacodeandbulletin.gov/Display/pacode?file=/secure/pacode/data/061/chapter60/s60.4.html); proportionate credit of the frozen service fee |
+| noncash | 40 × $125 = **5,000.00** AR. $4,800.00 in cash, $150.00 MSP fee and $50.00 bad debt clear it; only $4,800.00 posts to Cash. | Fixture remittance and accrual double-entry |
+| vendor | 40 × $40 = **1,600.00** AP. $3,850.00 cash and $150.00 MSP fee clear $4,000.00 AR; the date is Dec 23 + 7 = **Dec 30**. Undo withdraws the cash trigger and clears the due date. | Fixture pay-when-paid term; no cash starts no clock |
+| deduction | 40 × $20 = **800.00** gross. With $42.50 mock withholding and a $55.00 lifetime cap against a $100.00 installment, net is **702.50**. | Fixture deduction and explicitly mocked tax |
+| ach | 40 × $20 − $42.50 anchored mock tax = **757.50**; split **557.50 / 200.00**; Saturday Dec 26 is not a banking day and Friday is Christmas, so **Dec 24**. A return of the second entry reverses exactly **200.00**, not the whole deposit. | [Federal Reserve holiday schedule](https://www.frbservices.org/about/holiday-schedules); [Nacha ACH file details](https://achdevguide.nacha.org/ach-file-details) |
+| wh347 | Daily straight hours 8/8/8/8/8/0/0, overtime 0/0/0/0/0/2/0. $800.00 straight + $60.00 premium-rated wages = **860.00** gross, **817.50** after the mock withholding. | [DOL WH-347 instructions](https://www.dol.gov/agencies/whd/forms/wh347) |
+| year-end | Two $800.00 checks from December work pay Dec 22 and Jan 4. The Q4 2026 register and 2027 register each contain **800.00** gross and **757.50** net, not $1,600.00 for 2026. | Check-date fixture; [IRS Form 941 instructions](https://www.irs.gov/instructions/i941) |
+| void-reissue | Initial **800.00 / 757.50** gross/net, void **−800.00 / −757.50**, then one equal replacement; the net paid hours remain 40. | Fixture wage, mock tax, accrual double-entry |
+| dated-rate | Mon–Tue 16 h at $20 / $30. Wed–Fri 24 h at $24 / $36. **896.00** gross, **1,344.00** invoice. | Fixture placement agreement, effective Dec 16 |
+| rate-chain | Original **1,200.00** bill, then **144.00** net reissue; corrected gross **896.00**. A second Wednesday rate gives the next week **1,056.00** gross / **1,584.00** bill (16 h at 24/36 + 24 h at 28/42). | Fixture signed rates, each effective Wednesday |
+| unapplied | $1,200.00 invoice, $1,350.00 unapplied receipt and $75.00 refund: **1,275.00** unapplied cash, **−75.00** net AR, invoice still open for $1,200.00. | Fixture cash movements and accrual double-entry |
+| day-rate | Five $300 days of 10 hours: $1,500.00 straight plus 10 × ($1,500/50)/2 = **1,650.00**. Bill five days at $450 = **2,250.00**. | [29 CFR 778.112](https://www.ecfr.gov/current/title-29/section-778.112) and day-billing agreement |
+| fixed-week | $1,000.00 covers 40 hours; 10 extra at ($1,000/40) × 1.5 give **1,375.00**. Bill five days, **2,250.00**. | [29 CFR 778.113](https://www.ecfr.gov/current/title-29/section-778.113), salary for 40 specified hours |
+| biweekly | First week 45 hours at $20 = $950.00; second week 35 hours at $20 = $700.00. One 80-hour check totaling **1,650.00**, never $1,600.00 from averaging the weeks. | [29 CFR 778.104](https://www.ecfr.gov/current/title-29/section-778.104) |
+| negative-net | One hour × $20.00 less fixed $42.50 mock tax would be **−22.50**. Leave the draft unpayable, never issue a negative deposit. | Mock fixture, not production tax |
+| recovery | A paid 40-hour $800.00 week corrects to 36 hours / $720.00, leaving **$80.00** overpaid. Do not issue a second check. An authorized $60.00 installment leaves $20.00 uncollected. On the next 40-hour week, $800.00 gross earnings less $60.00 recovery and $42.50 mock tax leave **$697.50** net without reducing hours. | Fixture decision; [29 CFR 531.35](https://www.ecfr.gov/current/title-29/section-531.35) for the scenario's minimum-wage floor |
+| dst-week | 01:00 EST to 04:00 EDT is two elapsed hours; Sunday 20:15–22:15 EDT is also two hours even though it is Monday UTC. Sunday gets all four hours: **120.00** gross, **180.00** bill. | [NIST U.S. daylight saving time](https://www.nist.gov/pml/time-and-frequency-division/popular-links/daylight-saving-time-dst) |
+| state-rules | AK: 40 h at $20 and 2 OT → **860.00** gross / **1,290.00** bill. CO: 36 h at $20 and 3 OT → **810.00 / 1,215.00**. NV: 44 h at $16, ten daily OT hours (more than four weekly OT hours) → **784.00 / 1,470.00**. KY: 36 h at $20 and six on the seventh day → **900.00 / 1,350.00**. | State overtime references below |
+| race | 40 × $20 = **800.00** gross; 40 × $30 = **1,200.00** A/R. Approval, issue and pay are double-pressed at the real clock; a stale edit may not replace 40 hours with 45. | Fixture rates and one change key / one commit |
+
+The seeded schedule includes federal rates and state thresholds: [AK Stat. 23.10.060](https://www.akleg.gov/basis/statutes.asp#23.10.060),
+[Colorado COMPS orders](https://cdle.colorado.gov/dlss/comps-order), [Nevada NRS 608.018](https://www.leg.state.nv.us/nrs/nrs-608.html#NRS608Sec018),
+and [KRS 337.050](https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=32049),
+references recorded 2026-12-28. The generated contract applies its 1×, 1.5× and 2× charge to the shift-inclusive
+hourly rate; a flat fee for shift hours would be a different contract. These are bounded fixture models, not
+an audit of every statutory exception.
+
+Run from the `dripwaves` checkout:
+
+```sh
+./backoffice/run.sh --self-test
+./backoffice/run.sh --profile quick
+./backoffice/run.sh --profile chaos --seed 1 --workers 16 --weeks 4
+./backoffice/run.sh --custom-workload /path/to/out/1.min.json
+```
+
+`--case 9a` selects one case. `--ref` pins an ancestor of live `drip-v2 origin/main`.
+Each run prints its local artifact directory. `report.json` holds each comparison, per-operation latency/SQL counts,
+the reference SHA, and coverage; `report.md` is the readable verdict. For a campaign, `workload.json` contains
+the complete set and `out/seed-N.json` contains a single replayable workload. A failing generated job writes
+`out/N.min.json` for the reported invariant, reduced by replaying candidates against new databases and clocks.
+`NOT_RUN` means no evidence; `EXERCISED_ONLY` never asserts financial correctness. An unknown capability,
+invalid workload, invalid clock, missing result or lost runner is a harness error, not a green test.

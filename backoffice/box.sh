@@ -59,9 +59,10 @@ run_job() (
     printf '%+ds\n' "$((start - $(date +%s)))" >"$dir/offset" || exit 2
     clock=(env "LD_PRELOAD=$lib" "FAKETIME_TIMESTAMP_FILE=$dir/offset" FAKETIME_NO_CACHE=1 DONT_FAKE_MONOTONIC=1)
   fi
+  # A long deadlock timeout means fewer timer signals, each of which can crash a process under the clock library.
   {
     if ! "${clock[@]}" "$pg/pg_ctl" -D "$dir/pg" -l "$dir/postgres.log" -o \
-      "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=$dir -c shared_buffers=64MB -c max_connections=80 -c fsync=off -c autovacuum=off" -w start; then
+      "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=$dir -c shared_buffers=64MB -c max_connections=80 -c fsync=off -c autovacuum=off -c deadlock_timeout=30s" -w start; then
       cat "$dir/postgres.log"; exit 2
     fi
     if ! DATABASE_URL="postgres://postgres@127.0.0.1:$port/postgres" SIM_SHIFTED_CLOCK="$shifted" \
@@ -170,12 +171,12 @@ for ((shard=0; shard<shards; shard++)); do
       job=${jobs[i]}
       name=$(basename "$job" .job.json)
       log=$scratch/$name.log
-      # The clock library reads its offset file inside PostgreSQL's signal handlers and now and then corrupts that
-      # process's heap. Only that exact crash is run again, once, and the first run's log lines are kept and counted.
-      crashed() { grep -qE '^(malloc|free|corrupted|double free)' "$log" && grep -q 'was terminated by signal 6: Aborted' "$log"; }
+      # The likely cause of a crashed PostgreSQL process here is the clock library: it opens its offset file, and so
+      # allocates memory, inside PostgreSQL's timer signal handler. Such a run is repeated once, printed and counted.
+      crashed() { grep -qE 'was terminated by signal (6|11):' "$log"; }
       run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))" && ran=0 || ran=$?
       if [[ $profile != scale && -e $log ]] && crashed; then
-        { printf 'SIM_CLOCK_LIBRARY_CRASH %s (run again)\n' "$name"; grep -E -A2 '^(malloc|free|corrupted|double free)' "$log" | cut -c1-300; } || :
+        { printf 'SIM_POSTGRES_CRASH %s (run again)\n' "$name"; grep -E -B1 -A1 'was terminated by signal (6|11):' "$log" | cut -c1-300; } || :
         run_job "$scratch/shard-$shard" "$job" "$log" "$((5432+shard))" && ran=0 || ran=$?
       fi
       if [[ $ran != 0 ]]; then

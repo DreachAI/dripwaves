@@ -79,7 +79,7 @@ import json, pathlib, sys
 
 folder, sha, waves, profile, remote, stamp, cases = sys.argv[1:]
 out = pathlib.Path(folder)
-plan, complete, results, errors, container, telemetry = [], [], [], [], [], {}
+plan, complete, results, errors, container, crashes, telemetry = [], [], [], [], [], [], {}
 for line in (out / "run.log").read_text(errors="replace").splitlines():
     prefix, _, text = line.partition(" ")
     try:
@@ -91,6 +91,8 @@ for line in (out / "run.log").read_text(errors="replace").splitlines():
             complete.append(text)
         elif prefix == "SIM_CONTAINER":
             container.append(text)
+        elif prefix == "SIM_POSTGRES_CRASH":
+            crashes.append(text)
         elif prefix == "SIM_JOB_ERROR":
             errors.append(f"Shard process failed: {text}")
         elif line.startswith("{"):
@@ -183,8 +185,9 @@ for r in results:
         for i, trial in enumerate(r.get("minima", []), 1):
             minimum = trial["workload"]
             if minimum is None:
-                lines.append("- {}: no reduced repro verified ({} new trials; original `{}`).".format(
-                    trial["group"], trial["attempts"], f"out/{name}.json"))
+                # Trials left over and nothing smaller found: leaving out any one press loses the failure.
+                verdict = "trials ran out before a smaller repro was found" if trial["exhausted"] else "already minimal"
+                lines.append("- {}: {} ({} new trials; replay `{}`).".format(trial["group"], verdict, trial["attempts"], f"out/{name}.json"))
                 continue
             path = "out/{}{}.min.json".format(minimum["seed"] if name.startswith("seed-") else name, f"-{i}" if made_primary else "")
             made_primary = True
@@ -218,6 +221,8 @@ code = 2 if errors else 1 if fail else 0
 verdict = ("PASS", "FAIL", "HARNESS_ERROR")[code]
 if errors:
     lines += ["## Harness errors", "", *[f"- {e}" for e in errors], ""]
+if crashes:
+    lines += ["## PostgreSQL process crashes, run again once", "", *[f"- {c}" for c in crashes], ""]
 lines += ["## Container resources", "", *[f"- `{m}`" for m in container], ""]
 over = [(name, m) for name, m in sorted(telemetry.items()) if m["over"]]
 if over:

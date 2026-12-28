@@ -1876,7 +1876,7 @@ export class Simulation {
           // A repeated press answers "redated" with an empty list, so the new check is looked up by its worker and week instead.
           const rows = await this.w.admin<{ id: string; gross: string; day: string }[]>`select id::text, gross::text, pay_date::text as day
             from paycheck where status = 'draft' and case when ${result.paycheckIds.length > 0} then id = any(${result.paycheckIds}::uuid[])
-              else person_id = ${must(this.people.get(a.worker), "worker")}::uuid and period_end = ${a.end}::date end`;
+              else person_id = ${must(this.people.get(a.worker), "worker")}::uuid and period_end = ${O.nextDay(a.end, 1)}::date end`;
           this.check("I12", "redate keeps gross and moves pay date", [{ gross: fixed(check.draftGross), day: a.payDate }],
             rows.map(({ gross, day }) => ({ gross, day })), opKey(op.name));
           check.voided = true;

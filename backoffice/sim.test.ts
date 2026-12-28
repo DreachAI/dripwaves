@@ -187,8 +187,8 @@ export class Simulation {
   readonly vendorIssued = new Map<string, string>();
   readonly meals = new Map<string, Set<string>>();
   readonly outside = new Map<string, { day: string; amount: bigint }[]>();
-  /** Known product choices that differ from these books by an amount the simulator predicts by itself. Each is listed in the report. */
-  readonly policies: { check: string; expected: string; actual: string; step: number }[] = [];
+  /** Where two fair readings of a rule give different cents. Both are worked out here, before drip-v2 is asked. */
+  readonly policies: { check: string; byLine: string; byInvoice: string; differenceUsd: string; step: number }[] = [];
   /** Each issued line that was credited, with what the line-by-line rule has given back so far. */
   readonly creditLines = new Map<string, { id: string; amount: bigint; tax: bigint; credited: bigint; returned: bigint }[]>();
   /** Principal and tax already credited, by invoice and line. Each memo rounds the running total, never its own share. */
@@ -1292,31 +1292,31 @@ export class Simulation {
           if (lines.length !== 1) throw new ProductFault(`credit target: expected one regular line for ${a.job}, found ${lines.length}`);
           lineId = lines[0]!.id;
         }
-        const result = await press({ companyId: this.clients.get(bill.client), creditInvoiceId: bill.id,
-          reason: "Fixture concession", amountUsd: a.amount, ...(lineId ? { lineId } : {}) });
         const base = scoped?.subtotal ?? bill.subtotal, baseTax = scoped?.tax ?? bill.tax;
         const sofar = this.credited.get(`${bill.id}/${a.job ?? ""}`) ?? { principal: 0n, tax: 0n }, principal = sofar.principal + amount;
-        const tax = O.creditTax(principal, base, baseTax) - sofar.tax;
+        const byInvoice = O.creditTax(principal, base, baseTax) - sofar.tax;
+        // drip-v2 rounds a credit's tax for each line, so that is the one expected amount, fixed before the press. Nothing it saves can change it.
+        const byLine = await this.creditTaxByLine(bill, amount, lineId);
+        // Rounding once for the invoice is the other fair reading. Where the two differ, both are listed as a product choice.
+        if (byLine !== byInvoice) this.policies.push({ check: "credit tax rounded by line, not by invoice", byLine: fixed(-amount - byLine),
+          byInvoice: fixed(-amount - byInvoice), differenceUsd: fixed(byInvoice - byLine), step: this.step });
+        const result = await press({ companyId: this.clients.get(bill.client), creditInvoiceId: bill.id,
+          reason: "Fixture concession", amountUsd: a.amount, ...(lineId ? { lineId } : {}) });
         const [saved] = await this.w.admin<{ total: string }[]>`select total::text from invoice where id = ${result.invoiceId}::uuid`;
-        const byLine = await this.creditTaxByLine(bill, amount, lineId), expected = fixed(-amount - tax), actual = saved ? fixed(O.cents(saved.total)) : null;
-        // The books round a credit's tax once for the invoice, drip-v2 for each line. That is a product choice, so it is an observation, but only
-        // when the memo is exactly what the simulator works out for the line rule. The later totals then use that prediction, never the saved memo.
-        const policy = actual !== expected && actual === fixed(-amount - byLine), returned = policy ? byLine : tax;
-        if (policy) this.policies.push({ check: "credit tax rounded by line, not by invoice", expected, actual, step: this.step });
-        else this.check("I3", "partial credit memo total", expected, actual, opKey(issue.name));
+        this.check("I3", "partial credit memo total", fixed(-amount - byLine), saved ? fixed(O.cents(saved.total)) : null, opKey(issue.name));
         if (bill.tax && this.creditLines.get(bill.id)!.length > 1) this.sometimes("multi_line_taxed_credit");
-        this.credited.set(`${bill.id}/${a.job ?? ""}`, { principal, tax: sofar.tax + tax });
+        this.credited.set(`${bill.id}/${a.job ?? ""}`, { principal, tax: sofar.tax + byInvoice });
         if (sofar.principal) this.sometimes("sequential_partial_credits");
-        const part = { kind: "credit", amount: amount + returned, day: paidOn } as const;
+        const part = { kind: "credit", amount: amount + byLine, day: paidOn } as const;
         this.move(bill.client, part); bill.amounts.push(part);
-        this.post(paidOn, "Revenue", "AR", amount); this.post(paidOn, "Tax", "AR", returned);
-        this.bills.set(a.as, { ...bill, id: must(result.invoiceId, "credit memo ID"), subtotal: -amount, tax: -returned, amounts: [part] });
+        this.post(paidOn, "Revenue", "AR", amount); this.post(paidOn, "Tax", "AR", byLine);
+        this.bills.set(a.as, { ...bill, id: must(result.invoiceId, "credit memo ID"), subtotal: -amount, tax: -byLine, amounts: [part] });
         if (a.job && scoped) {
           const entries = this.concessions.get(key) ?? new Map();
           const prior = entries.get(a.job);
-          entries.set(a.job, { subtotal: (prior?.subtotal ?? 0n) + amount, tax: (prior?.tax ?? 0n) + returned, work: scoped });
+          entries.set(a.job, { subtotal: (prior?.subtotal ?? 0n) + amount, tax: (prior?.tax ?? 0n) + byLine, work: scoped });
           this.concessions.set(key, entries);
-        } else this.invoiced.set(key, { ...before, subtotal: before.subtotal - amount, tax: before.tax - returned, total: before.total - amount - returned });
+        } else this.invoiced.set(key, { ...before, subtotal: before.subtotal - amount, tax: before.tax - byLine, total: before.total - amount - byLine });
       }
       await this.ar(bill.client, bill.end);
     }

@@ -158,7 +158,7 @@ for r in results:
     if ceiling:
         lines.append(f"- Ceiling-only observations: {len(ceiling)} (each equals the separate round-up prediction; no underpayment).")
     for p in r.get("policies", []):
-        lines.append("- Policy observation, {} (act {}): the books say `{}`, drip-v2 `{}`.".format(p["check"], p["step"] + 1, p["expected"], p["actual"]))
+        lines.append("- Policy observation, {} (act {}): by line `{}` (expected), by invoice `{}`, difference `{}`.".format(p["check"], p["step"] + 1, p["byLine"], p["byInvoice"], p["differenceUsd"]))
     if r.get("blocked"):
         lines.append("- Dependent acts blocked: {}. See report.json.".format(len(r["blocked"])))
     if r.get("candidateError"):

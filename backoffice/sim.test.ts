@@ -898,12 +898,19 @@ class Simulation {
     this.check("I3", "sales tax and credit/reissue total", [fixed(tax), fixed(bill + tax)], [fixed(O.cents(row.tax)), fixed(O.cents(row.total))]);
     if (client.split && !earlier) {
       const jobs = [...cohorts.values()].flat().filter((j) => this.work(a.end, [j]).work.length > 0);
-      const keys = issued.parts.map(({ split }) => {
-        const fields = Object.fromEntries(split?.by ?? []);
-        return `${fields.po}:${fields.cost_center}:${Boolean(fields.worksite)}`;
+      const savedSplits = await this.w.admin<{ by: [string, string | null][] | null }[]>`
+        select data#>'{split,by}' as by from invoice where id = any(${ids}::uuid[])`;
+      const keys = savedSplits.map(({ by }) => {
+        const { po, cost_center, worksite } = Object.fromEntries(by ?? []);
+        return `${po}:${cost_center}:${worksite}`;
       });
       this.check("I2", "split documents preserve purchase order, cost center and site",
-        sorted(jobs.map((j) => `PO-${j.id}:UNIT ${j.id.toUpperCase()}:true`)), sorted(keys), opKey(bo["backoffice.issue_invoice"].name));
+        sorted(jobs.map((j) => {
+          const site = must(this.card(j.id).site.address, "split worksite address");
+          const address = JSON.stringify([site.line1, site.line2 ?? "", site.city, site.state, site.zip]
+            .map((part) => part.trim().replace(/\s+/gu, " ").toUpperCase()));
+          return `PO-${j.id}:UNIT ${j.id.toUpperCase()}:${address}`;
+        })), sorted(keys), opKey(bo["backoffice.issue_invoice"].name));
       this.check("I2", "one issued document per declared split", jobs.length, ids.length, opKey(bo["backoffice.issue_invoice"].name));
     }
     const [paidHours] = await this.w.admin<{ qty: string }[]>`

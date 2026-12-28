@@ -636,7 +636,7 @@ function quarter(seed: number): Workload {
     if (week % 2 === 1) {
       const payDate = addDay(close, 2);
       for (const client of payroll) acts.push({ kind: "pay", client, end, payDate, mode: replay });
-      if (week === 5) acts.push(
+      if (week === 1 || week === 5) acts.push(
         { kind: "redate", client: "service", end, worker: "worker-1", payDate: addDay(payDate, 1), mode: replay },
         { kind: "discard", client: "service", end, worker: "worker-1", mode: replay },
         { kind: "pay", client: "service", end, payDate, mode: replay },
@@ -650,7 +650,10 @@ function quarter(seed: number): Workload {
       });
       if (week === 1) acts.push({ kind: "paper-check", client: "service", end, worker: "worker-1", number: "401",
         positivePay: true, mode: replay }, { kind: "certified", job: "worker-12-a", end },
-         { kind: "wc", job: "worker-12-a", end }, { kind: "review-week", day: close, end, worker: "worker-1", client: "terms" });
+        { kind: "wc", job: "worker-12-a", end }, { kind: "review-week", day: close, end, worker: "worker-1", client: "terms" });
+      if (week === 3 || week === 5 || week === 9) acts.push({
+        kind: "paper-check", client: "service", end, worker: "worker-1", number: `${402 + week}`, mode: replay,
+      });
     }
     acts.push({ kind: "aging", day: close }, { kind: "register", end: close, period: "year" },
       { kind: "export", from: since, through: close, at: noon(addDay(close, 1)) });

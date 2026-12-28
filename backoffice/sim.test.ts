@@ -1194,7 +1194,8 @@ class Simulation {
     const op = bo["backoffice.confirm_meal"];
     if (!this.check("I1", "missed CA meal produces one dated confirmation offer", 1, found.length, opKey("backoffice.pay_run")))
       return;
-    const meal = { ...found[0]!.meal!, personId: must(personId, job.worker) };
+    const { workday, employerKey } = found[0]!.meal!;
+    const meal = { workday, employerKey, personId: must(personId, job.worker) };
     const settled = await this.plan(op, { ...target, meal, confirmed: true }, "confirmed", a.mode);
     this.check("I1", "confirmed missed meal retains the local workday", [true, a.day], [settled.confirmed, settled.meal.workday], opKey(op.name));
     const key = `${job.worker}/${a.end}`, days = this.meals.get(key) ?? new Set<string>();
@@ -1587,6 +1588,8 @@ class Simulation {
           const op = bo["backoffice.discard_paycheck"];
           await this.plan(op, { ...target, changeId: this.press(), paycheckId: check.id }, "discarded", a.mode);
           check.voided = true;
+          const decision = this.recoveries.get(check.worker);
+          if (decision) decision.balance += check.recovery;
           this.check("I6", "discarded draft cannot be locked or counted as live", 1,
             await this.w.count`paycheck where id = ${check.id}::uuid and status = 'discarded'`, opKey(op.name));
         }

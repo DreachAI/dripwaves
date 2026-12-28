@@ -123,6 +123,12 @@ mocked provider; this is not a claim about the provider's tax computation.
 The ACH limit case starts with established bank accounts, locks 36 real same-day direct-deposit batches, checks
 that the 37th cannot change the books as ACH, then locks and pays it by paper. It does not contact a bank.
 
+The quarter redates an unchanged draft before any recovery and again after a $28 overpayment has already
+recovered $20. In the second case, 50 hours at $28 stay $1,400 before recovery and $1,392 after the remaining $8.
+A redate must not refuse unchanged hours or change either amount; the test still expects it to succeed.
+The subsequent explicit discard releases its $8 reservation for reissue. Outside repayment and waiver are
+tested only after the corrected source paychecks were actually marked paid by paper.
+
 A bulk approval is a sequence of 50-person presses. One timeout does not unapprove the other chunks.
 The oracle carries only the chunks whose press actually succeeded, including the winning contender on a
 double, and checks their work against persisted hours. A loser is still a finding, not a missing paycheck,

@@ -59,6 +59,13 @@ async function live(s: Simulation, a: Target, name: Guarded): Promise<unknown> {
     case "backoffice.edit_payroll": return { changeId, personId, fein, payroll: { is_1099: false, home_address: fixtures.WORKER_PAY.home_address,
       legal_last_name: "Changed", w4: null }, taxId: null, bankAccount: { routing: "021000021", account: "9999999", type: "checking" }, bankSplit: null };
     case "backoffice.adjust_sick_balance": return { personId, fein, changeId, effective_on: s.today(), hours: "8", reason: "Fixture correction" };
+    case "backoffice.set_paycheck_hold": {
+      const { employerFein, payDate } = offer(run.checks.find((c) => c.personId === personId)?.hold);
+      return { ...target, changeId, personId, employerFein, payDate, held: true, reason: "Fixture hold" };
+    }
+    case "backoffice.print_paychecks": return { ...target, changeId, stock: "top", includeMicr: false,
+      checks: offer(run.printLists[0]).checks.map(({ paycheckId, paymentId }) => ({ paycheckId, paymentId })) };
+    case "backoffice.pay_stub": return { paycheckId: check().id };
     case "backoffice.pay_run": return target;
     case "backoffice.pay_register": return { employer: fein, year: a.end.slice(0, 4), quarter: null };
     case "backoffice.sick_leave": case "backoffice.unemployment_claims": return { personId };
@@ -153,7 +160,7 @@ const MONEYLESS = ["backoffice.sick_leave", "backoffice.unemployment_claims", "b
 
 const READS: readonly Guarded[] = ["backoffice.pay_run", "backoffice.pay_register", "backoffice.sick_leave", "backoffice.unemployment_claims",
   "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax", "backoffice.hours", "backoffice.invoice_pdf",
-  "backoffice.preview_invoice_credit", "backoffice.invoices", "backoffice.vendor_bills", "backoffice.export_accounting", "backoffice.invoice_aging"];
+  "backoffice.preview_invoice_credit", "backoffice.invoices", "backoffice.vendor_bills", "backoffice.export_accounting", "backoffice.invoice_aging", "backoffice.pay_stub"];
 
 /** An admin of the second workspace, signed in there with back office on. */
 async function neighbour(s: Simulation): Promise<{ handle: string; workspaceId: string }> {
@@ -233,8 +240,7 @@ export const guards = {
     const [owner] = await s.w.admin<{ id: string }[]>`select id from account where handle = ${ANA_AT_MEDLAR} and workspace_id = ${MEDLAR}::uuid`;
     const theirJob = await s.w.seed.job({ workspaceId: MEDLAR, companyId: CAST.THEIRS.COMPANY, title: "Their job", ownerId: must(owner, "their admin").id, data: { type: "contract" } } as never);
     const theirWorker = await s.w.seed.person({ workspaceId: MEDLAR, name: "Their worker" }), theirCard = { id: s.press(), hash: digest("their worker"), workspaceId: MEDLAR };
-    await s.w.seed.card({ workspaceId: MEDLAR, id: theirCard.id, jobId: theirJob, personId: theirWorker, status: "placed",
-      data: { timeclock: { hash: theirCard.hash, person_id: theirWorker, job_id: theirJob } } } as never);
+    await s.w.seed.card({ workspaceId: MEDLAR, id: theirCard.id, jobId: theirJob, personId: theirWorker, status: "placed" } as never);
     await s.w.seed.signedIn(theirCard.id, theirCard.hash);
     await guest(stubs as never, "another workspace's worker link", page, theirCard, card.link);
     // Another worker's link is real: it opens, and shows that worker's papers only.

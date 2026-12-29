@@ -48,7 +48,7 @@ export const GUARDED = ["backoffice.issue_paychecks", "backoffice.lock_paychecks
   "backoffice.resolve_overpayment", "backoffice.edit_payroll", "backoffice.adjust_sick_balance", "backoffice.pay_run", "backoffice.pay_register",
   "backoffice.sick_leave", "backoffice.unemployment_claims", "backoffice.tax_owed", "backoffice.download_accounting", "backoffice.sales_tax",
   "backoffice.hours", "backoffice.invoice_pdf", "backoffice.preview_invoice_credit", "backoffice.invoices", "backoffice.vendor_bills",
-  "backoffice.export_accounting", "backoffice.invoice_aging"] as const;
+  "backoffice.export_accounting", "backoffice.invoice_aging", "backoffice.set_paycheck_hold", "backoffice.print_paychecks", "backoffice.pay_stub"] as const;
 /** One probe each: a press the product must refuse, a race, or one number read from every surface that shows it. */
 export const PROBES = ["surfaces", "correct-refused", "correct", "credit-refused", "pay-refused", "writeoff-refused", "writeoff-race", "tax-settings",
   "batch", "credit-bad-input", "over-credit", "refund-refused", "previews-read-only", "credit-parity", "payment-parity", "payment-idempotency",
@@ -132,11 +132,17 @@ const acts = z.discriminatedUnion("kind", [
   step("aging", { day }),
   step("review-week", { day, end: day, worker: key, client: key.optional() }),
   step("wc", { job: key, end: day }),
-  step("pay", { client: key, end: day, payDate: day.optional() }),
+  /** With `written`, only this worker is paid, off-cycle, by a check the firm already wrote. The pay date is the date on it. */
+  step("pay", { client: key, end: day, payDate: day.optional(), written: key.optional() }),
+  step("hold", { client: key, end: day, worker: key, release: z.literal(true).optional() }),
+  /** Every numbered paper check of the client's week, in number order, with its amount in words worked out by hand. */
+  step("print-checks", { client: key, end: day, stock: z.enum(["top", "middle"]), words: z.array(z.string()).min(1) }),
   step("redate", { client: key, end: day, worker: key, payDate: day }),
   step("discard", { client: key, end: day, worker: key }),
   step("tax", { retry: z.boolean().optional(), calls: z.number().int().nonnegative().optional() }),
-  step("lock", { client: key, end: day, ach: z.boolean().optional() }),
+  step("lock", { client: key, end: day, ach: z.boolean().optional(),
+    /** Record the check this worker already holds, by its number. */
+    written: z.strictObject({ worker: key, number: z.string().regex(/^\d+$/) }).optional() }),
   step("paper-check", { client: key, end: day, worker: key, number: z.string().regex(/^\d+$/), check: z.string().optional(), positivePay: z.literal(true).optional() }),
   step("recover", { client: key, end: day, worker: key, limit: nonnegative.optional(),
     choice: z.enum(["later_pay", "outside", "waive"]).optional(), repeat: z.string().optional() }),
@@ -211,7 +217,7 @@ export function decode(value: unknown): Workload {
     if ((a.mode === "stale" || a.expect !== undefined) && !exhausted && !["record", "bill", "pay"].includes(a.kind))
       throw new Error(`${a.kind} does not accept a stale token or an expected refusal`);
     if (a.mode && (["tax", "export", "register", "certified", "ach", "no-meal-offer", "report", "bank-wait", "ach-retry", "same-number",
-      "opening-compare", "opening-review", "opening-tax", "compare-payroll", "ach-return-again", "new-bank", "commissions", "aca", "eeo", "i9-copy", "finance", "new-hire",
+      "opening-compare", "opening-review", "opening-tax", "compare-payroll", "ach-return-again", "new-bank", "commissions", "aca", "eeo", "i9-copy", "finance", "new-hire", "print-checks",
       "refuse-roles", "refuse-workspace", "refuse-links", "refuse-state", "refuse-frequency", "attack", "start", "swarm", "branch", "heal"].includes(a.kind) ||
       (a.kind === "vendor" && !a.issue && !a.pay)))
       throw new Error(`${a.kind} has no press for ${a.mode}`);
@@ -220,6 +226,8 @@ export function decode(value: unknown): Workload {
       if (value && !(name === "job" ? jobs : name === "worker" ? workers : name === "employer" ? employers : clients).has(value))
         throw new Error(`Unknown ${name} ${value}`);
     }
+    const written = a.kind === "pay" ? a.written : a.kind === "lock" ? a.written?.worker : undefined;
+    if (written && !workers.has(written)) throw new Error(`Unknown worker ${written}`);
     if (a.kind === "approve" && a.jobs.some((id) => !recorded.has(`${id}/${a.end}`)))
       throw new Error(`Approval has no prior hours in ${a.end}`);
     if ((a.kind === "record" || a.kind === "punch" || a.kind === "csv-hours") && a.mode !== "stale" && (!a.expect || a.expect === "recorded"))
@@ -445,6 +453,8 @@ const paidWeek = (end: string, days: string[], extra?: Partial<Extract<Act, { ki
   record(days, { end, at: closes(end), ...extra }), { ...approved(), end }, { ...pay, end, payDate: addDay(end, 1) }, tax, { ...lock, end },
 ];
 const sick = (days: string[]) => days.map((date) => ({ date, hours: "8", origin: "sick" as const }));
+/** $757.50 and $557.50, as a bank reads them. */
+const PRINTED = ["Seven Hundred Fifty-Seven and 50/100 Dollars", "Five Hundred Fifty-Seven and 50/100 Dollars"];
 const fein = "12-3456789";
 const cedar = [{ id: "firm", name: "Fixture Staffing", fein }];
 
@@ -527,6 +537,29 @@ Object.assign(golden, {
     { kind: "w4", job: "job-1", at: open }, { kind: "report", of: "w4-copy", job: "job-1" },
     ...paidWeek(end, full), ...paidWeek(week2, full), { kind: "report", of: "stubs", job: "job-1" },
   ]),
+  "stubs-voided": base([jobAt("PA", "20", "30")], [
+    ...paidWeek(end, full), { kind: "void", client: "client-1", end, worker: "pat", mode: replay }, { kind: "report", of: "stubs", job: "job-1" },
+    { ...pay, payDate: "2026-12-22", at: noon("2026-12-22") }, tax, lock, { kind: "report", of: "stubs", job: "job-1" },
+  ]),
+  "paycheck-hold": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam", client: "client-1" }], [
+    record(full), record(weekdays([8, 8, 8, 6]), { job: "job-2" }), approved(["job-1", "job-2"]),
+    { kind: "hold", client: "client-1", end, worker: "pat", mode: replay },
+    { ...pay, payDate: "2026-12-21" }, tax, lock, { kind: "report", of: "payroll-clients", end },
+    { kind: "hold", client: "client-1", end, worker: "pat", release: true, mode: replay },
+    { ...pay, payDate: "2026-12-22", at: noon("2026-12-22") }, tax, lock,
+    { kind: "register", end: "2026-12-31", period: "quarter" }, book,
+  ], { employers: cedar }),
+  "paper-print": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam", client: "client-1" },
+    { ...jobAt("PA", "20", "30", 3), worker: "lee", client: "client-1" }], [
+    record(weekdays([8, 8, 8, 8, 4])), record(full, { job: "job-2" }), record(weekdays([8, 8, 8, 6]), { job: "job-3" }), approved(["job-1", "job-2", "job-3"]),
+    { ...pay, payDate: "2026-12-21", written: "pat" }, tax, { ...lock, written: { worker: "pat", number: "5001" }, mode: replay },
+    { ...pay, payDate: "2026-12-22", at: noon("2026-12-22") }, tax, lock,
+    { kind: "paper-check", client: "client-1", end, worker: "sam", number: "0998" },
+    { kind: "paper-check", client: "client-1", end, worker: "lee", number: "0999", positivePay: true },
+    { kind: "print-checks", client: "client-1", end, stock: "top", words: PRINTED }, { kind: "print-checks", client: "client-1", end, stock: "middle", words: PRINTED },
+    ...["job-1", "job-2"].map((job): Act => ({ kind: "report", of: "stubs", job })),
+    { kind: "register", end: "2026-12-31", period: "quarter" }, book,
+  ], { employers: cedar }),
   "same-number": base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam", client: "client-1" }], [
     record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]), { kind: "same-number", job: "job-2", other: "job-1", end },
     { ...pay, payDate: "2026-12-21" }, tax, lock,
@@ -635,7 +668,7 @@ const trespass = (kind: "refuse-roles" | "refuse-workspace", after: Act[] = []):
   return base([jobAt("PA", "20", "30"), { ...jobAt("PA", "20", "30", 2), worker: "sam" }], [
     record(full), record(full, { job: "job-2" }), approved(["job-1", "job-2"]),
     refuse(["backoffice.issue_invoice", "backoffice.issue_paychecks", "backoffice.edit_payroll", "backoffice.adjust_sick_balance",
-      "backoffice.pay_run", "backoffice.unemployment_claims"]),
+      "backoffice.pay_run", "backoffice.unemployment_claims", "backoffice.set_paycheck_hold"]),
     issue(), refuse(["backoffice.issue_invoice#receipt", "backoffice.issue_invoice#writeoff", "backoffice.invoice_pdf",
       "backoffice.preview_invoice_credit"], { invoice: "invoice" }),
     { ...pay, payDate: "2026-12-23" }, { ...pay, client: "client-2", payDate: "2026-12-21" }, tax,
@@ -643,12 +676,13 @@ const trespass = (kind: "refuse-roles" | "refuse-workspace", after: Act[] = []):
     { ...lock, ach: true }, { ...lock, client: "client-2" },
     { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21" },
     refuse(["backoffice.void_paycheck", "backoffice.download_ach", "backoffice.mark_ach_sent", "backoffice.give_back_deduction",
-      "backoffice.pay_register", "backoffice.tax_owed", "backoffice.hours",
+      "backoffice.pay_register", "backoffice.tax_owed", "backoffice.hours", "backoffice.pay_stub",
       // Another workspace asks these in guards-reports, where the firm has sick leave and the days they cover are over.
       ...(kind === "refuse-roles" ? ["backoffice.sick_leave", "backoffice.download_accounting", "backoffice.sales_tax"] as const : [])]),
     { kind: "ach", client: "client-1", end, payDate: "2026-12-23", prepared: "2026-12-21", sent: true }, refuse(["backoffice.reverse_payment"]),
     refuse(["backoffice.mark_paycheck_paid_by_check"], { client: "client-2", worker: "sam" }),
     { kind: "paper-check", client: "client-2", end, worker: "sam", number: "501" },
+    refuse(["backoffice.print_paychecks"], { client: "client-2", worker: "sam" }),
     record(weekdays([8, 8, 8, 8, 4]), { job: "job-2", at: noon("2026-12-22") }), approved(["job-2"]),
     refuse(["backoffice.resolve_overpayment"], { client: "client-2", worker: "sam" }),
     // The firm's own admin can still make the same presses, and the books show only theirs.

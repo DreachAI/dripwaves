@@ -697,7 +697,7 @@ export function payDateTotals(
 // Reviewed surface, not a copy built at runtime. A new, removed or renamed route needs an explicit ledger edit.
 const surface = {
   ats: {
-    operations: `aca_people add add_paper add_write_up advert_draft apply_call_stage approve_hours ask_interview_time
+    operations: `aca_people add add_paper add_write_up advert_draft anonymize_resume apply_call_stage approve_hours ask_interview_time
       backdoor_hires book_and_reply build_call_list call_list cards client_replies client_report close_board columns
       company_matches copy_recipients cv delete_note draft_advert draft_call_submittal draft_follow_up draft_hotlist
       draft_hours_question draft_recipients draft_runner_up edit_card edit_job edit_jobs edit_pay edit_recruiter_search
@@ -708,11 +708,11 @@ const surface = {
       post preview_weeks publish publish_report_page record_claim record_hours record_leave release_hours_billing
       remind_approvers remind_worker remove remove_attendance report_page report_rows resend_booking schedule
       scorecard scorecards screen_answers screen_shortlist screens send_placement_text set_stages share_portal
-      share_scorecard start_call_list start_screener submit submitted_cards tag team_report workspace_report`,
+      share_scorecard start_call_list start_screener submit submitted_cards tag team_report workspace_report written`,
     links: `clock clock_language offer offer_letter portal portal_approve portal_approve_all portal_order portal_vendor
       punch rate request_deletion sign_eligibility submittal worker_credential`,
     publics: "apply careers request_clock_code verify_clock_code worker_link",
-    settles: "ask_interview_time company_matches cv find find_intent offer_draft submit",
+    settles: "anonymize_resume ask_interview_time company_matches cv find find_intent offer_draft submit",
     claudeOperations: "columns jobs move",
     routes: "event.screen run.clock_code run.erase run.export run.match",
     lanes: "blob document twilio_verify",
@@ -723,16 +723,16 @@ const surface = {
       download_positive_pay draft_invoice draft_statement draft_unemployment_response edit_i9 edit_payroll
       export_accounting finance_invoices give_back_deduction hours import_payroll_opening invoice invoice_aging
       invoice_pdf invoices issue_invoice issue_paychecks issue_vendor_bills kanmon_connect lock_paychecks
-      mark_ach_sent mark_paycheck_paid_by_check pay_register pay_run pay_vendor_bills payroll_clients
-      payroll_opening_correction po_usage preview_invoice_credit preview_payment preview_wc_correction
+      mark_ach_sent mark_paycheck_paid_by_check pay_register pay_run pay_stub pay_vendor_bills payroll_clients
+      payroll_opening_correction po_usage preview_invoice_credit preview_payment preview_wc_correction print_paychecks
       redate_paychecks release_opening_week report resolve_overpayment retry_ach reverse_payment
-      review_pay_run_hours review_payroll_opening sales_tax save_unemployment_claim sick_leave statements tax_owed
+      review_pay_run_hours review_payroll_opening sales_tax save_unemployment_claim set_paycheck_hold sick_leave statements tax_owed
       unbilled undo_ach_sent unemployment_claim_list unemployment_claims unemployment_notice vendor_bills void_ach void_paycheck`,
     links: "pay_stubs portal_invoice_pdf portal_invoices save_worker_payroll worker_payroll worker_w4",
-    settles: "compare_payroll download_ach draft_invoice draft_statement finance_invoices import_payroll_opening invoice_pdf kanmon_connect review_payroll_opening",
+    settles: "compare_payroll download_ach draft_invoice draft_statement finance_invoices import_payroll_opening invoice_pdf kanmon_connect print_paychecks review_payroll_opening",
     routes: "run.ach_prepare run.pay_review run.pay_tax run.tax_match",
     workerOnly: "match_tax_ids",
-    lanes: "ach invoice kanmon tax_ids vertex",
+    lanes: "ach invoice kanmon paychecks tax_ids vertex",
   },
 } as const;
 /** A worker's figures from the previous provider for one tax year (2026 law; income tax is a flat 10% fixture). */

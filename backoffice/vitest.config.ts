@@ -113,8 +113,8 @@ const plants: Record<string, readonly [file: string, from: string, to: string]> 
   repaid_hours_baseline: ["backoffice/payQuote.ts", "const net = difference - balance.outside;", "const net = difference;"],
   year_rollover: [
     "backoffice/store/paycheckHistory.ts",
-    "and k.pay_date >= ${span.from}::date and k.pay_date < ${span.until}::date",
-    "and k.pay_date < ${span.until}::date",
+    "and k.pay_date between ${window.fromDay}::date and ${window.throughDay}::date",
+    "and k.pay_date <= ${window.throughDay}::date",
   ],
 };
 

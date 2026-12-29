@@ -87,7 +87,7 @@ const actInvariant: Record<Act["kind"], O.Invariant> = {
   export: "I8", aging: "I4", "review-week": "I13", wc: "I8",
   pay: "I6", redate: "I12", discard: "I6", tax: "I5", lock: "I5", "paper-check": "I5", recover: "I5", meal: "I1",
   void: "I6", ach: "I9", vendor: "I7", register: "I12", certified: "I11", attack: "I10",
-  start: "I12", swarm: "I13", branch: "I13", heal: "I6",
+  start: "I12", swarm: "I13", branch: "I13", heal: "I6", hold: "I6", "print-checks": "I5",
 };
 
 /** Compare the two processes to each other, not to a product-specific precision/rounding helper. */
@@ -142,6 +142,8 @@ export interface Sheet {
 }
 export interface Check {
   id: string; worker: string; client: string; end: string; payDate: string; hours: O.Q;
+  /** The paper check that paid it, and whether the firm wrote that check itself. */
+  number?: string; written?: true;
   readonly draftGross: bigint; readonly gross: bigint; readonly net: bigint;
   withheld: bigint; recovery: bigint; held: boolean; paidOut?: boolean; taxed?: boolean; locked?: boolean; voided?: boolean; reimburse: bigint;
   /** The bank sent a deposit of this check back. */
@@ -214,6 +216,8 @@ export class Simulation {
   readonly probes: Awaited<ReturnType<typeof clocks>>[] = [];
   /** The hours behind each client-week's latest invoice. Different hours now mean there is something new to bill. */
   readonly billedAs = new Map<string, string>();
+  /** Worker-weeks the office keeps back, with the hold's id. */
+  readonly onHold = new Map<string, string>();
   /** Overpaid worker-weeks that were waived or repaid outside payroll. */
   readonly resolved = new Set<string>();
   readonly milestones = new Map<Milestone, number>();
@@ -248,11 +252,11 @@ export class Simulation {
       this.files = parent.files; this.vertex = parent.vertex; this.measures = parent.measures;
       const { clients, portals, people, cards, sheets, newest, checks, checksById, checksByWorker, workers, firms, employerIds, achIds, recoveries, bills,
         vendorIssued, meals, outside, credited, creditLines, invoiced, concessions, receipts, movements, postings, sickChanges, givingBack, openings, openingFiles,
-        placementFees, hiredOn, billedAs, resolved } = parent;
+        placementFees, hiredOn, billedAs, resolved, onHold } = parent;
       // One clone, so a paycheck or a payment that two books share is still one object in the copy.
       Object.assign(this, structuredClone({ clients, portals, people, cards, sheets, newest, checks, checksById, checksByWorker, workers, firms, employerIds,
         achIds, recoveries, bills, vendorIssued, meals, outside, credited, creditLines, invoiced, concessions, receipts, movements, postings, sickChanges, givingBack,
-        openings, openingFiles, placementFees, hiredOn, billedAs, resolved }));
+        openings, openingFiles, placementFees, hiredOn, billedAs, resolved, onHold }));
       return;
     }
     this.files = blobStorage(w);
@@ -348,6 +352,7 @@ export class Simulation {
     return (this.jobsByClient.get(client) ?? []).flatMap((j) => { const x = this.sheets.get(`${j.id}/${end}`); return x?.approved ? [x.revision] : []; }).sort().join();
   }
   private due(worker: string, end: string) {
+    if (this.onHold.has(`${worker}/${end}`)) return 0n;
     const paid = (this.checksByWorker.get(worker) ?? []).filter((c) => c.end === end && !c.voided).reduce((n, c) => n + c.draftGross, 0n);
     const { exact, ceiling } = this.earned(worker, end);
     // The product may round each overtime rate up to a cent. A gap that small is neither pay still owed nor money to take back.
@@ -667,8 +672,8 @@ export class Simulation {
       } } : {}),
     } });
     const link = { id: applicationId, hash: digest(`${workload.seed}/${j.id}`) };
-    await w.seed.card({ id: applicationId, jobId, personId, status: "sourced",
-      data: { timeclock: { hash: link.hash, person_id: personId, job_id: jobId } } });
+    await w.seed.card({ id: applicationId, jobId, personId, status: "sourced" });
+    await w.seed.workerLink(link.id, link.hash);
     const placement = {
       type: "contract", placed_on: from, start_on: from, ends_on: until, guarantee_days: 90,
       pay: j.pay, charge: j.bill, unit: j.unit ?? "hour", currency: "USD",
@@ -1484,7 +1489,9 @@ export class Simulation {
   async payroll(a: Extract<Act, { kind: "pay" }>) {
     const target = this.payTarget(a.client, a.end);
     const op = bo["backoffice.pay_run"], issue = bo["backoffice.issue_paychecks"];
-    const ask = { ...target, ...(a.payDate ? { payDate: a.payDate } : {}) };
+    const offCycle = a.written && { personId: must(this.people.get(a.written), a.written), employerFein: this.firms.get(this.person(a.written).employer) ?? null,
+      earnings: "regular", manual: true };
+    const ask = { ...target, ...(a.payDate ? { payDate: a.payDate } : {}), ...(offCycle && { offCycle }) };
     const run = await this.plan(op, ask);
     const biweekly = this.workload.biweeklyAnchor !== undefined;
     const weeks = biweekly ? [O.nextDay(a.end, -7), a.end] : [a.end];
@@ -1492,7 +1499,8 @@ export class Simulation {
     const payDate = a.payDate ?? run.issue?.payDate ?? this.today();
     this.check("I12", "fixed workweek/pay-period span", [biweekly ? "biweekly" : "weekly", periodStart, a.end],
       [run.frequency, run.weekStart, run.weekEnding], opKey(op.name));
-    const people = new Set((this.jobsByClient.get(a.client) ?? []).filter((j) => !j.vendor).map((j) => j.worker));
+    const people = new Set((this.jobsByClient.get(a.client) ?? []).filter((j) => !j.vendor && (!a.written || j.worker === a.written) &&
+      !this.onHold.has(`${j.worker}/${a.end}`)).map((j) => j.worker));
     const due = [...people].flatMap((name) => {
       const worker = this.person(name);
       const jobs = (this.jobsByWorker.get(worker.id) ?? []).filter((j) => !j.vendor);
@@ -1588,7 +1596,7 @@ export class Simulation {
       this.givingBack.delete(p.worker.id);
       const check = { id: row.id, worker: p.worker.id, client: a.client, end: a.end, payDate,
         draftGross, gross: draftGross - recovery, hours: p.hours, reimburse: p.reimburse,
-        net: net.net, withheld: (net.holds[0] ?? 0n) - back, recovery, held: net.held, ...(recovery && decision ? { source: decision.sourceEnd } : {}) };
+        net: net.net, withheld: (net.holds[0] ?? 0n) - back, recovery, held: net.held, ...(a.written && { written: true as const }), ...(recovery && decision ? { source: decision.sourceEnd } : {}) };
       if ((this.checksByWorker.get(p.worker.id) ?? []).some((c) => c.end === a.end && c.voided && c.locked)) this.sometimes("void_and_reissue");
       if (a.end.slice(0, 4) !== payDate.slice(0, 4)) this.sometimes("year_boundary_redate_or_rollover");
       this.checks.push(check);
@@ -1655,12 +1663,17 @@ export class Simulation {
     const target = this.payTarget(a.client, a.end);
     const run = await this.plan(bo["backoffice.pay_run"], target);
     const exhausted = a.expect === "ach_file_id_exhausted";
-    const offer = run.lockOffers.find((v) => !v.late && (!a.ach || !v.paper || exhausted));
+    const written = a.written && must(this.checks.findLast((c) => c.worker === a.written!.worker && c.end === a.end && c.written && !c.voided), "check already written");
+    const offer = run.lockOffers.find((v) => !v.late && !!v.manual === !!written && (!written || v.paycheckIds.includes(written.id)) && (!a.ach || !v.paper || exhausted));
     if (!offer) throw new ProductFault(`backoffice.lock_paychecks: no offer: ${JSON.stringify(run.taxFindings)}`);
     const changeId = this.press();
     const input = {
-      ...target, changeId, paycheckIds: offer.paycheckIds, seen: offer.seen, ...(!a.ach && { paper: true }),
+      ...target, changeId, paycheckIds: offer.paycheckIds, seen: offer.seen, ...(!a.ach && !written && { paper: true }),
+      ...(written && { manual: { checkNumber: a.written!.number, netUsd: fixed(written.net) } }),
     };
+    if (written) for (const [label, wrong] of [["a cent more than the net pay", { manual: { checkNumber: a.written!.number, netUsd: fixed(written.net + 1n) } }],
+      ["no check number", { manual: undefined, paper: true }]] as const)
+      await this.denied(bo["backoffice.lock_paychecks"], { ...input, ...wrong, changeId: this.press() }, "conflict", { label: `a check already written, recorded with ${label}`, invariant: "I5" });
     if (exhausted) {
       const op = bo["backoffice.lock_paychecks"];
       const files = await this.w.admin<{ modifier: string }[]>`
@@ -1676,6 +1689,13 @@ export class Simulation {
     if (a.ach) this.achIds.set(`${a.client}/${a.end}`, changeId);
     const justLocked = result.lockedIds.flatMap((id) => this.checksById.get(id) ?? []);
     this.check("I6", "lock conserves offered paycheck IDs", sorted(offer.paycheckIds), sorted(result.lockedIds));
+    if (written) {
+      const paid = await this.w.admin<{ amount: string; number: string; day: string }[]>`select amount::text, data->>'check_number' as number, paid_on::text as day
+        from payment where paycheck_id = ${written.id}::uuid`;
+      this.check("I5", "the check already written is recorded once, on its own date, and pays the net", [[fixed(written.net), a.written!.number, written.payDate]],
+        paid.map((p) => [fixed(O.cents(p.amount)), p.number, p.day]), opKey(bo["backoffice.lock_paychecks"].name), opKey(bo["backoffice.issue_paychecks"].name));
+      Object.assign(written, { paidOut: true, number: a.written!.number });
+    }
     if (a.ach && offer.filesUsed) this.check("I9", "ACH file modifier available", "modifier available", offer.filesUsed);
     for (const c of justLocked) {
       if (!c.locked) this.payrollPosting(c, this.today(), 1n);
@@ -1941,6 +1961,7 @@ export class Simulation {
         await this.plan(op, { ...handed, ...(late && { handedOver: true }), changeId: this.press() }, "marked", a.mode);
         const [row] = await this.w.admin<{ amount: string }[]>`select sum(amount)::text as amount from payment where paycheck_id = ${check.id}::uuid`;
         check.paidOut = true;
+        check.number = a.number;
         if (check.returned) this.sometimes("ach_return_and_reissue");
         this.check("I5", "paper payment equals locked net", fixed(check.net), row?.amount ?? null, opKey(op.name));
         if (a.positivePay) {

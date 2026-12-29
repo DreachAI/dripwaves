@@ -5,7 +5,7 @@ import { planned, query, type Op, type Plan } from "@drip/base/op";
 import { STEVE, wordOf } from "@drip/base/testkit/world";
 import { z } from "../../../base/node_modules/zod/index.js";
 import { effects } from "./effects.ts";
-import { pdfWords } from "./gaps.ts";
+import { pdfWords, stubsMatch } from "./gaps.ts";
 import * as O from "./oracle.ts";
 import type { Bill, Simulation } from "./sim.test.ts";
 import { bo, fixed, MOCK_EMPLOYER_TAX, MOCK_TAX, must, opKey, ProductFault, sorted } from "./support.ts";
@@ -338,7 +338,12 @@ export const attacks: Record<(typeof PROBES)[number], Probe> = {
     const { link } = s.card(must(a.job, "job"));
     await s.w.seed.signedIn(s.card(a.job!).id, link.hash);
     const { stubs } = await s.plan(backoffice.links["backoffice.pay_stubs"], {}, "listed", undefined, link);
-    s.check("I12", "a voided paycheck is not shown to the worker as pay", [], stubs.map((x) => x.id), opKey("backoffice.pay_stubs", "links"));
+    const { worker } = s.job(must(a.job, "job"));
+    stubsMatch(s, worker, stubs);
+    s.check("I12", "no stub still counts as pay, and one says voided", { gross: "0.00", net: "0.00", voided: 1 }, {
+      gross: fixed(stubs.filter((x) => !x.voided).reduce((n, x) => n + O.cents(x.grossUsd), 0n)),
+      net: fixed(stubs.filter((x) => !x.voided).reduce((n, x) => n + O.cents(x.netUsd), 0n)), voided: stubs.filter((x) => x.voided).length,
+    }, opKey("backoffice.pay_stubs", "links"));
     await s.export({ from, through });
   },
   async "give-back-cancel"(s, a) {

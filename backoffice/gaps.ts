@@ -3,11 +3,11 @@ import * as backoffice from "@drip/backoffice/routes";
 import { whoOf } from "@drip/base/account";
 import { planned } from "@drip/base/op";
 import { pressTool } from "@drip/base/press";
-import { STEVE, STEVE_ID } from "@drip/base/testkit/world";
+import { STEVE, STEVE_ID, wordOf } from "@drip/base/testkit/world";
 import { openChat } from "@drip/harness/server";
 import * as fixtures from "../../../backoffice/test/world.ts";
 import * as O from "./oracle.ts";
-import type { Simulation } from "./sim.test.ts";
+import type { Check, Simulation } from "./sim.test.ts";
 import { AI_REVIEW, ao, bo, fixed, MOCK_EMPLOYER_TAX, MOCK_TAX, must, opKey, ProductFault } from "./support.ts";
 import type { Act } from "./workload.ts";
 
@@ -15,7 +15,8 @@ export type Gap<K extends Act["kind"]> = (s: Simulation, a: Extract<Act, { kind:
 type Gaps = { [K in GapKind]: Gap<K> };
 type GapKind = "report" | "release-billing" | "sick-adjust" | "unpaid-leave" | "no-meal-offer" | "give-back" | "convert"
   | "same-number" | "ach-retry" | "bank-wait" | "ach-return-again" | "new-bank" | "commissions" | "opening-release" | "opening-compare" | "opening-review" | "opening-correct"
-  | "opening-tax" | "compare-payroll" | "end-early" | "new-hire" | "aca" | "eeo" | "i9-copy" | "injury" | "unemployment" | "finance";
+  | "opening-tax" | "compare-payroll" | "end-early" | "new-hire" | "aca" | "eeo" | "i9-copy" | "injury" | "unemployment" | "finance"
+  | "hold" | "print-checks";
 
 type ReportAct = Extract<Act, { kind: "report" }>;
 const settles = backoffice.settles, links = backoffice.links;
@@ -26,6 +27,28 @@ export async function pdfWords(bytes: Uint8Array) {
   return (await extractText(await getDocumentProxy(bytes.slice()))).text.join(" ").replace(/\s+/g, " ");
 }
 const dollars = (cents: bigint) => `$${O.decimal(cents).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
+
+type PayStub = Extract<Awaited<ReturnType<(typeof links)["backoffice.pay_stubs"]["run"]>>, { status: "listed" }>["stubs"][number];
+const stubRow = (x: PayStub) => [x.id, x.grossUsd, x.employeeTaxUsd, x.netUsd, x.ytdGrossUsd, x.ytdNetUsd, x.paid];
+const taxed = (c: Check) => c.gross - c.net - c.withheld;
+/** What each standing stub must say. A voided check is in nobody's year to date. */
+function liveStubs(s: Simulation, worker: string) {
+  const locked = (s.checksByWorker.get(worker) ?? []).filter((c) => c.locked && !c.voided);
+  return locked.map((c) => {
+    const year = O.payDateTotals(locked, c.payDate, "ytd"), open = c.opening?.day.slice(0, 4) === c.payDate.slice(0, 4) ? c.opening : undefined;
+    return [c.id, fixed(c.gross), fixed(taxed(c)), fixed(c.net), fixed(year.gross + (open?.gross ?? 0n)), fixed(year.net + (open?.net ?? 0n)), !!c.paidOut];
+  }).sort();
+}
+/** The worker's page. A voided stub stays there with its own figures, the day it was voided and the check that replaced it,
+ *  but with no payment and no hours for the year. */
+export function stubsMatch(s: Simulation, worker: string, stubs: readonly PayStub[]) {
+  const key = opKey("backoffice.pay_stubs", "links"), all = (s.checksByWorker.get(worker) ?? []).filter((c) => c.locked);
+  s.check("I12", `worker's stubs and year to date: ${worker}`, liveStubs(s, worker), stubs.filter((x) => !x.voided).map(stubRow).sort(), key);
+  s.check("I12", `worker's voided stubs: ${worker}`, all.filter((c) => c.voided).map((c) =>
+    [c.id, fixed(c.gross), fixed(taxed(c)), fixed(c.net), c.voidedOn, all.find((x) => x.end === c.end && !x.voided)?.id ?? null, null, null]).sort(),
+  stubs.filter((x) => x.voided).map((x) => [x.id, x.grossUsd, x.employeeTaxUsd, x.netUsd, x.voided!.on, x.voided!.replacement?.id ?? null,
+    x.paid ?? null, x.ytdHours ?? null]).sort(), key);
+}
 
 const reports: Record<ReportAct["of"], (s: Simulation, a: ReportAct) => Promise<void>> = {
   /** Approved work with no invoice yet, tax included. */
@@ -169,17 +192,18 @@ const reports: Record<ReportAct["of"], (s: Simulation, a: ReportAct) => Promise<
     s.check("I2", "client portal PDF is the issued invoice", model, [form.subtotalUsd, form.taxUsd, form.totalUsd], opKey(pdf.name, "links"));
   },
   async "download-accounting"(s, a) { await s.export({ from: must(a.from, "from"), through: must(a.through, "through") }, true); },
-  /** The worker's own page: every locked check, newest first, with totals up to its pay date. */
+  /** The worker's own page: every locked check, with totals up to its pay date. The office opens the same stubs one by one. */
   async stubs(s, a) {
-    const op = links["backoffice.pay_stubs"], { worker } = s.job(must(a.job, "job")), card = s.card(a.job!);
+    const op = links["backoffice.pay_stubs"], one = bo["backoffice.pay_stub"], { worker } = s.job(must(a.job, "job")), card = s.card(a.job!);
     await s.w.seed.signedIn(card.id, card.link.hash);
     const { stubs } = await s.plan(op, { page: { take: 50 } }, "listed", undefined, card.link);
-    const locked = (s.checksByWorker.get(worker) ?? []).filter((c) => c.locked && !c.voided);
-    const taxed = (c: { net: bigint; gross: bigint; withheld: bigint }) => c.gross - c.net - c.withheld;
-    s.check("I12", `worker's stubs and year to date: ${worker}`, locked.map((c) => {
-      const year = O.payDateTotals(locked, c.payDate, "ytd"), open = c.opening?.day.slice(0, 4) === c.payDate.slice(0, 4) ? c.opening : undefined;
-      return [c.id, fixed(c.gross), fixed(taxed(c)), fixed(c.net), fixed(year.gross + (open?.gross ?? 0n)), fixed(year.net + (open?.net ?? 0n))];
-    }).sort(), stubs.map((x) => [x.id, x.grossUsd, x.employeeTaxUsd, x.netUsd, x.ytdGrossUsd, x.ytdNetUsd]).sort(), opKey(op.name, "links"));
+    stubsMatch(s, worker, stubs);
+    const office: PayStub[] = [];
+    for (const c of (s.checksByWorker.get(worker) ?? []).filter((x) => x.locked)) {
+      if (c.voided) await s.denied(one, { paycheckId: c.id }, "file_unknown", { label: "the office opens no stub of a voided check", invariant: "I12" });
+      else office.push((await s.plan(one, { paycheckId: c.id }, "shown")).stub);
+    }
+    s.check("I12", `the office's stubs and year to date: ${worker}`, liveStubs(s, worker), office.map(stubRow).sort(), ...(office.length ? [opKey(one.name)] : []));
   },
   async "w4-copy"(s, a) {
     const op = links["backoffice.worker_w4"], { link } = s.card(must(a.job, "job"));
@@ -558,6 +582,57 @@ export const gaps: Gaps & Partial<Record<Exclude<Act["kind"], GapKind>, undefine
       [connected.status, financed.status, sent.map((i) => [i.platformInvoiceId, i.invoiceAmountCents])]);
     for (const op of [finance.name, connect.name]) for (const group of ["operations", "settles"]) s.mark(opKey(op, group), "MOCKED (not proven)");
     s.mark(O.capability("backoffice", "lanes", "kanmon"), "MOCKED (not proven)");
+  },
+  /** The office keeps one worker's pay back, or lets it go. The hours stay approved and everyone else is still paid. */
+  async hold(s, a) {
+    const op = bo["backoffice.set_paycheck_hold"], target = s.payTarget(a.client, a.end), personId = must(s.people.get(a.worker), a.worker);
+    const key = `${a.worker}/${a.end}`, reason = "Confirm the rate", changeId = s.press();
+    const show = () => s.plan(bo["backoffice.pay_run"], target);
+    const hours = () => s.w.admin`select to_jsonb(h) as row from hours h order by id`;
+    const before = await show(), approved = await hours(), held = s.onHold.get(key);
+    const check = before.checks.find((c) => c.personId === personId);
+    const input = { ...target, changeId, personId, reason, ...(a.release ? { held: false, holdId: must(held, "hold"), employerFein: s.firms.get(s.person(a.worker).employer) }
+      : { held: true, ...((offer) => ({ employerFein: offer.employerFein, payDate: offer.payDate }))(must(check?.hold, "hold offer")) }) };
+    await s.plan(op, input, "edited", a.mode);
+    if (a.release) s.onHold.delete(key); else s.onHold.set(key, changeId);
+    const after = await show(), gross = fixed(s.owed(a.client, a.end));
+    s.check("I6", `held paychecks after ${a.release ? "a release" : "a hold"}`, a.release ? [] : [[personId, changeId, reason]],
+      after.held.flat().filter((h) => h.code === "manual").map((h) => [h.personId, h.manual?.id, h.reason]), opKey(op.name));
+    s.check("I6", `the pay run ${a.release ? "takes back" : "leaves out"} only this worker`, { listed: !!a.release, total: gross },
+      { listed: after.checks.some((c) => c.personId === personId), total: fixed(O.cents(after.totalUsd ?? "0")) }, opKey(op.name));
+    s.check("I6", "a hold changes no approved hours", approved, await hours(), opKey(op.name));
+    if (!a.release && before.issue) await s.denied(bo["backoffice.issue_paychecks"], { ...before.issue, changeId: s.press() }, "conflict",
+      { label: "a pay run read before the hold cannot pay the held worker", invariant: "I6" });
+  },
+  /** Prints the client's numbered checks. The paper says what the books say, and printing moves no money. */
+  async "print-checks"(s, a) {
+    const op = bo["backoffice.print_paychecks"], target = s.payTarget(a.client, a.end);
+    const mine = s.checks.filter((c) => c.client === a.client && c.end === a.end && c.number && !c.voided);
+    const paper = mine.filter((c) => !c.written).sort((x, y) => Number(x.number) - Number(y.number));
+    const offered = (await s.plan(bo["backoffice.pay_run"], target)).printLists.flatMap((list) => list.checks);
+    if (!s.check("I5", "checks offered for printing, without any the firm wrote itself", paper.map((c) => [c.id, c.number]),
+      offered.map((c) => [c.paycheckId, c.number]), opKey("backoffice.pay_run"))) return;
+    const input = { ...target, changeId: s.press(), stock: a.stock, includeMicr: false, checks: offered.map(({ paycheckId, paymentId }) => ({ paycheckId, paymentId })) };
+    const print = (asked: object) => s.timed(op.name, () => s.w.through(op, settles["backoffice.print_paychecks"], asked, STEVE));
+    const money = () => s.w.admin`select (select jsonb_agg(to_jsonb(p) order by p.id) from payment p) as payments,
+      (select jsonb_agg(to_jsonb(c) order by c.id) from paycheck c) as paychecks, (select jsonb_agg(to_jsonb(l) order by l.id) from line l) as lines`;
+    const before = await money(), file = await print(input);
+    if (!planned(file) || file.status !== "drawn") throw new ProductFault(`${op.name}: ${JSON.stringify(file)}`);
+    const { text: pages } = await extractText(await getDocumentProxy(file.file.slice()));
+    // Each sheet: the worker, the number, the net pay in figures and words, and gross pay on the stub below it.
+    const says = paper.map((c, i) => [c.worker, c.number!, dollars(c.net), must(a.words[i], "amount in words"), dollars(c.gross)]);
+    s.check("I5", `printed checks, ${a.stock} of the sheet`, says, pages.map((page, i) => (says[i] ?? []).filter((v) => page.replace(/\s+/g, " ").includes(v))),
+      opKey(op.name), opKey(op.name, "settles"), O.capability("backoffice", "lanes", "paychecks"));
+    const again = await print(input);
+    s.check("I10", "one print request gives out its checks once", { word: "conflict", receipts: 1 }, { word: wordOf(again),
+      receipts: await s.w.count`change where id = ${input.changeId}::uuid and op = ${op.name}` }, opKey(op.name));
+    const own = mine.find((c) => c.written);
+    if (own) {
+      const [payment] = await s.w.admin<{ id: string }[]>`select id::text from payment where paycheck_id = ${own.id}::uuid`;
+      const refused = await print({ ...input, changeId: s.press(), checks: [{ paycheckId: own.id, paymentId: must(payment, "payment").id }] });
+      s.check("I5", "a check the firm wrote itself is never printed a second time", "conflict", wordOf(refused), opKey(op.name));
+    }
+    s.check("I5", "printing changes no paycheck, line or payment", before, await money(), opKey(op.name));
   },
   report: (s, a) => reports[a.of](s, a),
   async "release-billing"(s, a) {
